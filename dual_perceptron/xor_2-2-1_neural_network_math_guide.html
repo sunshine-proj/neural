@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2-2-1 Neural Network: XOR Math Guide</title>
+<style>
+  :root { color-scheme: light; --ink:#182230; --muted:#536273; --line:#d9e1ea; --panel:#f4f7fb; --accent:#2457a7; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#eef2f7; color:var(--ink); font:16px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:920px; margin:32px auto; padding:42px 52px; background:white; box-shadow:0 8px 30px #172b4d14; }
+  h1,h2,h3 { line-height:1.25; }
+  h1 { font-size:2rem; margin:0 0 8px; }
+  h2 { margin-top:34px; padding-bottom:8px; border-bottom:1px solid var(--line); font-size:1.4rem; }
+  h3 { margin-top:24px; font-size:1.08rem; }
+  p { margin:10px 0; }
+  .subtitle,.muted { color:var(--muted); }
+  .callout { background:#edf4ff; border-left:4px solid var(--accent); padding:14px 18px; margin:20px 0; }
+  .equation { overflow-x:auto; text-align:center; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin:12px 0; font: 1.12rem/1.8 Georgia,"Times New Roman",serif; }
+  .equation small { display:block; color:var(--muted); font: .85rem/1.4 system-ui,sans-serif; }
+  table { border-collapse:collapse; width:100%; margin:14px 0 20px; }
+  th,td { border:1px solid var(--line); padding:9px 12px; text-align:center; }
+  th { background:var(--panel); }
+  code { background:var(--panel); padding:2px 5px; border-radius:4px; }
+  .network { display:block; max-width:100%; height:auto; margin:18px auto; }
+  ul,ol { padding-left:24px; }
+  footer { border-top:1px solid var(--line); margin-top:38px; padding-top:14px; color:var(--muted); font-size:.9rem; }
+  @media (max-width:650px) { main { margin:0; padding:25px 18px; } h1 {font-size:1.65rem;} }
+  @media print {
+    body { background:white; }
+    main { max-width:none; margin:0; padding:12mm; box-shadow:none; }
+    .equation { break-inside:avoid; }
+    h2,h3 { break-after:avoid; }
+  }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>2-2-1 Neural Network: XOR Logic</h1>
+  <p class="subtitle">A mathematical guide to a feed-forward neural network with two inputs, two hidden neurons, and one output neuron.</p>
+</header>
+
+<div class="callout">
+  <strong>Result:</strong> A 2-2-1 network can represent XOR. The hidden layer transforms the inputs into features that a final neuron can combine. A single perceptron cannot represent XOR because XOR is not linearly separable.
+</div>
+
+<h2>1. XOR truth table</h2>
+<p>XOR (exclusive OR) returns 1 when its two inputs are different, and 0 when they are equal.</p>
+<table>
+  <thead><tr><th>Input x₁</th><th>Input x₂</th><th>Target y</th></tr></thead>
+  <tbody>
+    <tr><td>0</td><td>0</td><td><strong>0</strong></td></tr>
+    <tr><td>0</td><td>1</td><td><strong>1</strong></td></tr>
+    <tr><td>1</td><td>0</td><td><strong>1</strong></td></tr>
+    <tr><td>1</td><td>1</td><td><strong>0</strong></td></tr>
+  </tbody>
+</table>
+
+<h2>2. Network structure</h2>
+<p>The network has three layers:</p>
+<ul>
+  <li><strong>Input layer:</strong> two values, x₁ and x₂.</li>
+  <li><strong>Hidden layer:</strong> two neurons, h₁ and h₂, operating in parallel.</li>
+  <li><strong>Output layer:</strong> one neuron producing the scalar prediction ŷ.</li>
+</ul>
+
+<svg class="network" viewBox="0 0 760 300" role="img" aria-label="Diagram showing two input nodes connected to two hidden neurons, then to one output neuron">
+  <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="#718096" stroke-width="1.2"/></marker></defs>
+  <g stroke="#718096" stroke-width="2" fill="none" marker-end="url(#arrow)">
+    <path d="M130 95 L325 95"/><path d="M130 95 L325 205"/>
+    <path d="M130 205 L325 95"/><path d="M130 205 L325 205"/>
+    <path d="M385 95 L610 150"/><path d="M385 205 L610 150"/>
+  </g>
+  <g fill="#eaf1ff" stroke="#2457a7" stroke-width="2">
+    <circle cx="100" cy="95" r="30"/><circle cx="100" cy="205" r="30"/>
+    <circle cx="355" cy="95" r="30"/><circle cx="355" cy="205" r="30"/>
+    <circle cx="640" cy="150" r="34"/>
+  </g>
+  <g font-family="system-ui,sans-serif" font-size="18" fill="#182230" text-anchor="middle" dominant-baseline="middle">
+    <text x="100" y="95">x₁</text><text x="100" y="205">x₂</text>
+    <text x="355" y="95">h₁</text><text x="355" y="205">h₂</text><text x="640" y="150">ŷ</text>
+  </g>
+  <g font-family="system-ui,sans-serif" font-size="16" fill="#536273" text-anchor="middle">
+    <text x="100" y="270">Inputs</text><text x="355" y="270">Hidden layer</text><text x="640" y="220">Output</text>
+  </g>
+</svg>
+
+<h2>3. Basic neuron equation</h2>
+<p>Each neuron calculates a weighted sum of its inputs, adds a bias, and applies an activation function:</p>
+<div class="equation">z = w₁x₁ + w₂x₂ + b</div>
+<div class="equation">a = f(z)</div>
+<p>Here, <em>w</em> values are weights, <em>b</em> is the bias, <em>z</em> is the pre-activation value, and <em>f</em> is the activation function.</p>
+
+<h2>4. A concrete XOR solution</h2>
+<p>For a simple exact construction, use the binary step activation:</p>
+<div class="equation">f(z) = 1 if z ≥ 0; otherwise f(z) = 0</div>
+<p>Choose the hidden neurons to compute OR and NAND. The output neuron then computes AND of those two hidden results.</p>
+
+<h3>Hidden neuron 1: OR</h3>
+<div class="equation">h₁ = f(x₁ + x₂ − 0.5)</div>
+<p>This neuron outputs 1 if at least one input is 1.</p>
+
+<h3>Hidden neuron 2: NAND</h3>
+<div class="equation">h₂ = f(−x₁ − x₂ + 1.5)</div>
+<p>This neuron outputs 0 only when both inputs are 1.</p>
+
+<h3>Output neuron: AND of the hidden outputs</h3>
+<div class="equation">ŷ = f(h₁ + h₂ − 1.5)</div>
+<p>The output is 1 only when both hidden neurons output 1.</p>
+
+<h2>5. Matrix form</h2>
+<p>Put the two inputs into a column vector:</p>
+<div class="equation">X = [ x₁&nbsp;&nbsp; x₂ ]ᵀ</div>
+<p>The hidden layer is calculated in one operation:</p>
+<div class="equation">
+  Z₁ = W₁X + B₁<br>
+  H = f(Z₁)
+</div>
+<p>For the construction above, the parameters are:</p>
+<div class="equation">
+  W₁ = [ 1&nbsp;&nbsp; 1 ; −1&nbsp;&nbsp; −1 ]<br>
+  B₁ = [ −0.5 ; 1.5 ]
+</div>
+<p>The output layer is:</p>
+<div class="equation">
+  z₂ = W₂H + b₂<br>
+  ŷ = f(z₂)
+</div>
+<div class="equation">
+  W₂ = [ 1&nbsp;&nbsp; 1 ]<br>
+  b₂ = −1.5
+</div>
+<p>In compact form, the full forward pass is:</p>
+<div class="equation">ŷ = f(W₂ f(W₁X + B₁) + b₂)</div>
+<p class="muted">The activation function is applied element-by-element to the hidden-layer vector.</p>
+
+<h2>6. Verify all four input combinations</h2>
+<table>
+  <thead><tr><th>x₁</th><th>x₂</th><th>h₁ (OR)</th><th>h₂ (NAND)</th><th>ŷ</th></tr></thead>
+  <tbody>
+    <tr><td>0</td><td>0</td><td>0</td><td>1</td><td><strong>0</strong></td></tr>
+    <tr><td>0</td><td>1</td><td>1</td><td>1</td><td><strong>1</strong></td></tr>
+    <tr><td>1</td><td>0</td><td>1</td><td>1</td><td><strong>1</strong></td></tr>
+    <tr><td>1</td><td>1</td><td>1</td><td>0</td><td><strong>0</strong></td></tr>
+  </tbody>
+</table>
+<p>The predicted output matches the XOR target for every possible binary input.</p>
+
+<h2>7. How the network is trained</h2>
+<p>The weights above are a hand-crafted solution that demonstrates the network's capacity. In normal machine learning, the weights are learned from examples.</p>
+<ol>
+  <li>Initialize weights and biases, usually to small random values.</li>
+  <li>Run the forward pass to calculate the predicted output.</li>
+  <li>Calculate a loss that measures the difference between prediction and target.</li>
+  <li>Use backpropagation to calculate gradients of the loss with respect to each weight and bias.</li>
+  <li>Update parameters with gradient descent, for example: <code>W ← W − η ∂L/∂W</code>.</li>
+  <li>Repeat over the training examples until the loss is sufficiently small.</li>
+</ol>
+
+<div class="callout">
+  <strong>Important training detail:</strong> The hard binary step function is useful for the exact logical construction above, but its gradient is zero almost everywhere and undefined at the threshold. It is therefore unsuitable for ordinary gradient-based backpropagation. To train the network with backpropagation, use a differentiable activation such as sigmoid or tanh in the hidden layer (and typically sigmoid at the output for binary classification), together with a suitable loss such as binary cross-entropy.
+</div>
+
+<h2>8. Key takeaways</h2>
+<ul>
+  <li>A 2-2-1 feed-forward network has enough capacity to represent XOR.</li>
+  <li>The hidden neurons create useful intermediate features—in this example, OR and NAND.</li>
+  <li>The output neuron combines those features to produce XOR.</li>
+  <li>Nonlinear activation functions are essential; stacking only linear transformations would still be equivalent to one linear transformation.</li>
+  <li>The example parameters prove representational capability; training is the process of finding parameters from data.</li>
+</ul>
+
+<footer>
+  Mathematical reference: 2 input neurons → 2 hidden neurons → 1 output neuron (2-2-1 multilayer perceptron).
+</footer>
+</main>
+</body>
+</html>

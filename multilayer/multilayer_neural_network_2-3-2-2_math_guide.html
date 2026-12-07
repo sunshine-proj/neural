@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multilayer Neural Network: 2–3–2–2 Math Guide</title>
+<style>
+:root{--ink:#172334;--muted:#566579;--line:#d8e0ea;--panel:#f4f7fb;--blue:#2457a7;--bluebg:#edf4ff;--green:#24734d}
+*{box-sizing:border-box}
+body{margin:0;background:#eef2f7;color:var(--ink);font:16px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:30px auto;padding:42px 54px;background:#fff;box-shadow:0 8px 30px #172b4d14}
+h1,h2,h3{line-height:1.25}h1{font-size:2rem;margin:0 0 8px}h2{font-size:1.4rem;margin:36px 0 14px;padding-bottom:8px;border-bottom:1px solid var(--line)}h3{font-size:1.08rem;margin:24px 0 8px}
+p{margin:10px 0}.subtitle,.muted{color:var(--muted)}
+.callout{background:var(--bluebg);border-left:4px solid var(--blue);padding:14px 18px;margin:20px 0}
+.equation{overflow-x:auto;text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin:12px 0;font:1.12rem/1.9 Georgia,"Times New Roman",serif}
+.equation small{display:block;color:var(--muted);font: .85rem/1.5 system-ui,sans-serif}
+.network-wrap{border:1px solid var(--line);border-radius:10px;padding:12px;margin:20px 0;background:#fcfdff}
+.network{display:block;width:100%;height:auto}
+.network-caption{text-align:center;color:var(--muted);font-size:.9rem;margin:4px 0 8px}
+table{border-collapse:collapse;width:100%;margin:14px 0 20px;font-size:.95rem}
+th,td{border:1px solid var(--line);padding:9px 12px;text-align:center}
+th{background:var(--panel)}
+code{background:var(--panel);padding:2px 5px;border-radius:4px}
+ul,ol{padding-left:24px}
+.math-note{color:var(--muted);font-size:.92rem}
+footer{border-top:1px solid var(--line);margin-top:40px;padding-top:14px;color:var(--muted);font-size:.9rem}
+@media(max-width:680px){main{margin:0;padding:24px 17px}h1{font-size:1.65rem}.network-wrap{padding:4px}table{font-size:.82rem}th,td{padding:7px 5px}}
+@media print{body{background:#fff}main{max-width:none;margin:0;padding:10mm;box-shadow:none}.equation,.network-wrap{break-inside:avoid}h2,h3{break-after:avoid}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Multilayer Neural Network: 2–3–2–2</h1>
+<p class="subtitle">Mathematical description, network drawing, forward propagation, and backpropagation for a network with two inputs, two hidden layers, and two outputs.</p>
+</header>
+
+<div class="callout">
+<strong>Architecture:</strong> 2 input neurons → 3 neurons in hidden layer 1 → 2 neurons in hidden layer 2 → 2 output neurons. The network returns a vector containing two predictions.
+</div>
+
+<h2>1. Example network drawing</h2>
+<p>The diagram below shows a fully connected feed-forward network. Every neuron in a layer receives a connection from every neuron in the preceding layer.</p>
+<div class="network-wrap">
+<svg class="network" viewBox="0 0 920 430" role="img" aria-label="Fully connected neural network with two inputs, three first hidden neurons, two second hidden neurons, and two outputs">
+<defs>
+ <marker id="arr" markerWidth="7" markerHeight="7" refX="5.5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="#8492a6" stroke-width="1"/></marker>
+</defs>
+<!-- connections -->
+<g stroke="#a5b1c1" stroke-width="1.7" fill="none" marker-end="url(#arr)">
+ <!-- input to hidden 1 -->
+ <path d="M105 145 L320 85"/><path d="M105 145 L320 215"/><path d="M105 145 L320 345"/>
+ <path d="M105 285 L320 85"/><path d="M105 285 L320 215"/><path d="M105 285 L320 345"/>
+ <!-- hidden 1 to hidden 2 -->
+ <path d="M355 85 L565 145"/><path d="M355 85 L565 285"/>
+ <path d="M355 215 L565 145"/><path d="M355 215 L565 285"/>
+ <path d="M355 345 L565 145"/><path d="M355 345 L565 285"/>
+ <!-- hidden 2 to outputs -->
+ <path d="M600 145 L810 145"/><path d="M600 145 L810 285"/>
+ <path d="M600 285 L810 145"/><path d="M600 285 L810 285"/>
+</g>
+<!-- nodes -->
+<g fill="#edf4ff" stroke="#2457a7" stroke-width="2.4">
+ <circle cx="85" cy="145" r="29"/><circle cx="85" cy="285" r="29"/>
+ <circle cx="340" cy="85" r="27"/><circle cx="340" cy="215" r="27"/><circle cx="340" cy="345" r="27"/>
+ <circle cx="585" cy="145" r="27"/><circle cx="585" cy="285" r="27"/>
+</g>
+<g fill="#eaf7ef" stroke="#24734d" stroke-width="2.4">
+ <circle cx="830" cy="145" r="29"/><circle cx="830" cy="285" r="29"/>
+</g>
+<g font-family="system-ui,sans-serif" font-size="17" fill="#172334" text-anchor="middle" dominant-baseline="middle">
+ <text x="85" y="145">x₁</text><text x="85" y="285">x₂</text>
+ <text x="340" y="85">h₁</text><text x="340" y="215">h₂</text><text x="340" y="345">h₃</text>
+ <text x="585" y="145">g₁</text><text x="585" y="285">g₂</text>
+ <text x="830" y="145">y₁</text><text x="830" y="285">y₂</text>
+</g>
+<g font-family="system-ui,sans-serif" font-size="16" fill="#566579" text-anchor="middle">
+ <text x="85" y="365">Input</text>
+ <text x="340" y="405">Hidden layer 1 (3)</text>
+ <text x="585" y="365">Hidden layer 2 (2)</text>
+ <text x="830" y="365">Output layer (2)</text>
+</g>
+</svg>
+<p class="network-caption">Fully connected example: 2 → 3 → 2 → 2. Lines represent trainable weights; each neuron also has a bias.</p>
+</div>
+
+<h2>2. Input layer</h2>
+<p>Represent the two input values as a column vector:</p>
+<div class="equation">X = [ x₁&nbsp;&nbsp; x₂ ]ᵀ <small>Dimensions: 2 × 1</small></div>
+
+<h2>3. First hidden layer: 3 neurons</h2>
+<p>Each of the three neurons receives both input values. Its weight matrix and bias vector are:</p>
+<div class="equation">
+W₁ =
+⎡ w₁₁&nbsp; w₁₂ ⎤<br>
+⎢ w₂₁&nbsp; w₂₂ ⎥<br>
+⎣ w₃₁&nbsp; w₃₂ ⎦
+&nbsp;&nbsp;&nbsp;
+B₁ = [ b₁&nbsp; b₂&nbsp; b₃ ]ᵀ
+<small>W₁: 3 × 2; B₁: 3 × 1</small>
+</div>
+<p>Calculate the weighted sums, then apply the activation function element by element:</p>
+<div class="equation">Z₁ = W₁X + B₁</div>
+<div class="equation">A₁ = f(Z₁) = [ a₁&nbsp; a₂&nbsp; a₃ ]ᵀ <small>Dimensions: 3 × 1</small></div>
+
+<h2>4. Second hidden layer: 2 neurons</h2>
+<p>Both neurons receive all three values from the first hidden layer:</p>
+<div class="equation">
+W₂ =
+⎡ w₁₁&nbsp; w₁₂&nbsp; w₁₃ ⎤<br>
+⎣ w₂₁&nbsp; w₂₂&nbsp; w₂₃ ⎦
+&nbsp;&nbsp;&nbsp;
+B₂ = [ b₁&nbsp; b₂ ]ᵀ
+<small>W₂: 2 × 3; B₂: 2 × 1</small>
+</div>
+<div class="equation">Z₂ = W₂A₁ + B₂</div>
+<div class="equation">A₂ = f(Z₂) = [ g₁&nbsp; g₂ ]ᵀ <small>Dimensions: 2 × 1</small></div>
+
+<h2>5. Output layer: 2 outputs</h2>
+<p>Each output neuron receives both values from the second hidden layer:</p>
+<div class="equation">
+W₃ =
+⎡ w₁₁&nbsp; w₁₂ ⎤<br>
+⎣ w₂₁&nbsp; w₂₂ ⎦
+&nbsp;&nbsp;&nbsp;
+B₃ = [ b₁&nbsp; b₂ ]ᵀ
+<small>W₃: 2 × 2; B₃: 2 × 1</small>
+</div>
+<div class="equation">Z₃ = W₃A₂ + B₃</div>
+<div class="equation">Y = f(Z₃) = [ y₁&nbsp; y₂ ]ᵀ <small>Final output: 2 × 1</small></div>
+
+<h2>6. Complete forward propagation</h2>
+<p>The whole network is a sequence of matrix transformations:</p>
+<div class="equation">A₁ = f(W₁X + B₁)</div>
+<div class="equation">A₂ = f(W₂A₁ + B₂)</div>
+<div class="equation">Y = f(W₃A₂ + B₃)</div>
+<p>Combined into one expression:</p>
+<div class="equation">Y = f( W₃ f( W₂ f(W₁X + B₁) + B₂ ) + B₃ )</div>
+<p class="math-note">The activation function is applied separately to every element of its input vector. Hidden-layer activations are commonly ReLU, tanh, or sigmoid, depending on the problem.</p>
+
+<h2>7. Backpropagation</h2>
+<p>Let the expected target be a two-value vector:</p>
+<div class="equation">T = [ t₁&nbsp; t₂ ]ᵀ</div>
+<p>For two independent binary outputs, use sigmoid activation at the output and binary cross-entropy loss. The output-layer error simplifies to:</p>
+<div class="equation">δ₃ = Y − T</div>
+<p>Output-layer gradients:</p>
+<div class="equation">∂L/∂W₃ = δ₃ A₂ᵀ &nbsp;&nbsp;&nbsp; ∂L/∂B₃ = δ₃</div>
+<p>Propagate the error to hidden layer 2:</p>
+<div class="equation">δ₂ = (W₃ᵀ δ₃) ⊙ f′(Z₂)</div>
+<div class="equation">∂L/∂W₂ = δ₂ A₁ᵀ &nbsp;&nbsp;&nbsp; ∂L/∂B₂ = δ₂</div>
+<p>Then propagate it to hidden layer 1:</p>
+<div class="equation">δ₁ = (W₂ᵀ δ₂) ⊙ f′(Z₁)</div>
+<div class="equation">∂L/∂W₁ = δ₁ Xᵀ &nbsp;&nbsp;&nbsp; ∂L/∂B₁ = δ₁</div>
+<p><strong>Notation:</strong> ⊙ means element-by-element multiplication. The derivative f′ is evaluated at each neuron's pre-activation value.</p>
+
+<h2>8. Updating weights and biases</h2>
+<p>Gradient descent updates every weight matrix and bias vector:</p>
+<div class="equation">Wᵢ ← Wᵢ − η (∂L/∂Wᵢ)</div>
+<div class="equation">Bᵢ ← Bᵢ − η (∂L/∂Bᵢ) &nbsp;&nbsp; for i = 1, 2, 3</div>
+<p>Here η is the learning rate. Training repeats forward propagation, loss calculation, backpropagation, and parameter updates over many examples.</p>
+
+<h2>9. Matrix dimensions summary</h2>
+<table>
+<thead><tr><th>Symbol</th><th>Dimensions</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>X</td><td>2 × 1</td><td>Input vector</td></tr>
+<tr><td>W₁</td><td>3 × 2</td><td>Input → hidden layer 1</td></tr>
+<tr><td>B₁, A₁</td><td>3 × 1</td><td>First hidden biases and activations</td></tr>
+<tr><td>W₂</td><td>2 × 3</td><td>Hidden layer 1 → hidden layer 2</td></tr>
+<tr><td>B₂, A₂</td><td>2 × 1</td><td>Second hidden biases and activations</td></tr>
+<tr><td>W₃</td><td>2 × 2</td><td>Hidden layer 2 → output</td></tr>
+<tr><td>B₃, Y</td><td>2 × 1</td><td>Output biases and predictions</td></tr>
+</tbody>
+</table>
+
+<h2>10. Choosing the output activation</h2>
+<h3>Two independent binary predictions</h3>
+<p>Use sigmoid independently on each output. For example, predict whether an image contains a cat and whether it contains a dog:</p>
+<div class="equation">yᵢ = σ(zᵢ) = 1 / (1 + e<sup>−zᵢ</sup>)</div>
+<p>Each output is an independent probability between 0 and 1. Both can be high, both can be low, or one can be high.</p>
+<h3>Two mutually exclusive classes</h3>
+<p>Use softmax when exactly one of two classes should be selected:</p>
+<div class="equation">yᵢ = e<sup>zᵢ</sup> / (e<sup>z₁</sup> + e<sup>z₂</sup>)</div>
+<p>The two probabilities sum to 1.</p>
+
+<div class="callout">
+<strong>Key idea:</strong> More neurons change the dimensions of the matrices, not the basic calculation. Every layer performs a matrix multiplication, adds a bias vector, and applies an activation function. Backpropagation calculates gradients in the reverse direction.
+</div>
+
+<footer>
+Mathematical reference: fully connected feed-forward multilayer perceptron with architecture 2–3–2–2. The number of neurons in the first hidden layer can be changed from 3 to N by changing the dimensions of W₁ and B₁.
+</footer>
+</main>
+</body>
+</html>

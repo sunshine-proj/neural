@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recurrent Neural Networks (RNN) — Mathematics Guide</title>
+<style>
+:root{--ink:#172033;--muted:#536176;--line:#d9e1ec;--blue:#2457a7;--pale:#eaf1fc;--green:#e8f5ed;--orange:#fff2df}
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6fb;color:var(--ink);font:16px/1.65 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+main{max-width:1080px;margin:30px auto;padding:0 20px 48px}
+header,.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:25px;margin:18px 0;box-shadow:0 3px 14px rgba(20,40,70,.045)}
+h1{font-size:clamp(2rem,4vw,2.7rem);line-height:1.15;margin:6px 0 12px}
+h2{font-size:1.5rem;margin:0 0 14px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+h3{font-size:1.12rem;margin:20px 0 8px}
+p{margin:10px 0}.muted{color:var(--muted)}.kicker{font-size:.78rem;letter-spacing:.08em;color:var(--blue);font-weight:700}
+.math{font:1.12rem Cambria,"Times New Roman",serif;text-align:center;background:var(--pale);padding:12px 15px;border-radius:9px;overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:.95rem}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}th{background:#edf2f9}
+.note{background:#f5f8fe;border-left:4px solid var(--blue);padding:10px 14px;border-radius:0 8px 8px 0;margin:14px 0}
+.warn{background:var(--orange);border-left:4px solid #d58a20;padding:10px 14px;border-radius:0 8px 8px 0;margin:14px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:13px}
+.mini{background:#f7f9fc;border:1px solid var(--line);border-radius:10px;padding:13px}
+.diagram{overflow-x:auto;margin:12px 0}
+.diagram svg{display:block;width:100%;min-width:740px;height:auto}
+figcaption{font-size:.9rem;color:var(--muted);margin-top:6px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f1f4f8;padding:15px;border-radius:9px;line-height:1.55}
+ul,ol{padding-left:24px}
+@media print{body{background:white}main{max-width:none;margin:0;padding:0}.card,header{box-shadow:none;break-inside:avoid} .diagram{overflow:visible}.diagram svg{min-width:0}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="kicker">NEURAL NETWORKS · MATHEMATICS GUIDE</div>
+ <h1>Recurrent Neural Networks (RNNs)</h1>
+ <p class="muted">A mathematical introduction to sequence processing, hidden states, recurrent weights, loss functions, and Backpropagation Through Time.</p>
+ <p>A Recurrent Neural Network processes ordered data. It carries a hidden state from one time step to the next, allowing earlier inputs to influence later calculations.</p>
+</header>
+
+<section class="card">
+<h2>1. Why use an RNN?</h2>
+<p>Many problems involve sequences, where order matters: daily market data, sensor readings, speech, and text. A basic feedforward network treats each input independently unless sequence structure is explicitly provided. An RNN passes information forward through time.</p>
+<div class="grid">
+ <div class="mini"><strong>Time-series data</strong><p>Past prices and volumes can help estimate future values.</p></div>
+ <div class="mini"><strong>Text</strong><p>Earlier words provide context for interpreting later words.</p></div>
+ <div class="mini"><strong>Sensor streams</strong><p>Previous measurements can help interpret the current measurement.</p></div>
+</div>
+</section>
+
+<section class="card">
+<h2>2. The sequence and recurrent connection</h2>
+<p>Let an input sequence contain T time steps:</p>
+<div class="math">X = [x₁, x₂, x₃, …, x<sub>T</sub>]</div>
+<p>At time t, the RNN receives the current input x<sub>t</sub> and the previous hidden state h<sub>t−1</sub>. It calculates a new hidden state h<sub>t</sub>:</p>
+<div class="math"><b>h<sub>t</sub> = f(W<sub>xh</sub>x<sub>t</sub> + W<sub>hh</sub>h<sub>t−1</sub> + b<sub>h</sub>)</b></div>
+<ul>
+<li>x<sub>t</sub>: current input.</li>
+<li>h<sub>t−1</sub>: previous hidden state (the network's carried memory).</li>
+<li>W<sub>xh</sub>: input-to-hidden weights.</li>
+<li>W<sub>hh</sub>: recurrent hidden-to-hidden weights.</li>
+<li>b<sub>h</sub>: hidden bias.</li>
+<li>f: hidden activation, often tanh.</li>
+</ul>
+<p>The same weight matrices are reused at every time step.</p>
+<figure>
+<div class="diagram">
+<svg viewBox="0 0 940 300" role="img" aria-label="Unrolled recurrent neural network with four time steps, inputs, hidden states, recurrent arrows and outputs">
+<defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#536176" stroke-width="1.5"/></marker></defs>
+<g font-family="Arial,sans-serif" text-anchor="middle">
+<g fill="#eaf1fc" stroke="#2457a7" stroke-width="2">
+<rect x="90" y="95" width="120" height="78" rx="12"/><rect x="300" y="95" width="120" height="78" rx="12"/><rect x="510" y="95" width="120" height="78" rx="12"/><rect x="720" y="95" width="120" height="78" rx="12"/>
+</g>
+<g fill="#172033" font-weight="bold" font-size="16">
+<text x="150" y="126">RNN cell</text><text x="360" y="126">RNN cell</text><text x="570" y="126">RNN cell</text><text x="780" y="126">RNN cell</text>
+</g>
+<g fill="#536176" font-size="12"><text x="150" y="149">shared weights</text><text x="360" y="149">shared weights</text><text x="570" y="149">shared weights</text><text x="780" y="149">shared weights</text></g>
+<g stroke="#536176" stroke-width="1.7" marker-end="url(#arr)" fill="none">
+<path d="M150 43V90"/><path d="M360 43V90"/><path d="M570 43V90"/><path d="M780 43V90"/>
+<path d="M150 178V225"/><path d="M360 178V225"/><path d="M570 178V225"/><path d="M780 178V225"/>
+<path d="M214 134H294"/><path d="M424 134H504"/><path d="M634 134H714"/>
+<path d="M26 134H82"/>
+</g>
+<g fill="#172033" font-size="15"><text x="150" y="28">x₁</text><text x="360" y="28">x₂</text><text x="570" y="28">x₃</text><text x="780" y="28">x₄</text>
+<text x="150" y="247">y₁</text><text x="360" y="247">y₂</text><text x="570" y="247">y₃</text><text x="780" y="247">y₄</text>
+<text x="26" y="115">h₀</text><text x="255" y="119">h₁</text><text x="465" y="119">h₂</text><text x="675" y="119">h₃</text><text x="875" y="119">h₄</text>
+</g>
+<g fill="#2457a7" font-size="12"><text x="255" y="105">recurrent state</text><text x="465" y="105">recurrent state</text><text x="675" y="105">recurrent state</text></g>
+<text x="470" y="285" fill="#536176" font-size="13">Unrolled view: one cell repeated over time, with its hidden state passed forward.</text>
+</g></svg>
+</div>
+<figcaption>Unrolled RNN. Each cell represents the same computation at a different time step. Horizontal arrows carry hidden states forward.</figcaption>
+</figure>
+</section>
+
+<section class="card">
+<h2>3. Inside one RNN cell</h2>
+<p>Consider an RNN with one input value, three hidden neurons, and one scalar output.</p>
+<table><tr><th>Variable</th><th>Shape</th><th>Meaning</th></tr>
+<tr><td>x<sub>t</sub></td><td>1 × 1</td><td>Current input</td></tr>
+<tr><td>h<sub>t</sub>, h<sub>t−1</sub></td><td>3 × 1</td><td>Current and previous hidden states</td></tr>
+<tr><td>W<sub>xh</sub></td><td>3 × 1</td><td>Input weights</td></tr>
+<tr><td>W<sub>hh</sub></td><td>3 × 3</td><td>Recurrent weights</td></tr>
+<tr><td>b<sub>h</sub></td><td>3 × 1</td><td>Hidden bias</td></tr>
+<tr><td>W<sub>hy</sub></td><td>1 × 3</td><td>Hidden-to-output weights</td></tr>
+<tr><td>b<sub>y</sub></td><td>1 × 1</td><td>Output bias</td></tr></table>
+<h3>Step 1: hidden state</h3>
+<div class="math">z<sub>t</sub> = W<sub>xh</sub>x<sub>t</sub> + W<sub>hh</sub>h<sub>t−1</sub> + b<sub>h</sub></div>
+<div class="math"><b>h<sub>t</sub> = tanh(z<sub>t</sub>)</b></div>
+<p>The tanh activation is:</p>
+<div class="math">tanh(z) = (e<sup>z</sup> − e<sup>−z</sup>) / (e<sup>z</sup> + e<sup>−z</sup>)</div>
+<p>Its output is between −1 and 1. The hidden state combines current input information with the state carried from the past.</p>
+<h3>Step 2: output</h3>
+<div class="math">z<sub>t</sub><sup>(y)</sup> = W<sub>hy</sub>h<sub>t</sub> + b<sub>y</sub></div>
+<p>For regression, such as predicting a price, a linear output is common:</p>
+<div class="math"><b>y<sub>t</sub> = W<sub>hy</sub>h<sub>t</sub> + b<sub>y</sub></b></div>
+<p>For classification, use an appropriate output activation, such as sigmoid or softmax.</p>
+<figure><div class="diagram">
+<svg viewBox="0 0 800 270" role="img" aria-label="Inside one RNN cell: input and previous hidden state enter a weighted sum and tanh; hidden state feeds output and next time step">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#536176" stroke-width="1.5"/></marker></defs>
+<g font-family="Arial" text-anchor="middle">
+<rect x="30" y="85" width="115" height="55" rx="9" fill="#eaf1fc" stroke="#2457a7" stroke-width="1.7"/>
+<rect x="30" y="175" width="115" height="55" rx="9" fill="#e8f5ed" stroke="#39845b" stroke-width="1.7"/>
+<rect x="235" y="110" width="115" height="65" rx="9" fill="#fff2df" stroke="#c58a2e" stroke-width="1.7"/>
+<rect x="425" y="110" width="105" height="65" rx="9" fill="#eaf1fc" stroke="#2457a7" stroke-width="1.7"/>
+<rect x="620" y="45" width="130" height="55" rx="9" fill="#e8f5ed" stroke="#39845b" stroke-width="1.7"/>
+<rect x="620" y="185" width="130" height="55" rx="9" fill="#eaf1fc" stroke="#2457a7" stroke-width="1.7"/>
+<g fill="#172033" font-size="14"><text x="87" y="118">current input xₜ</text><text x="87" y="208">previous hₜ₋₁</text><text x="292" y="137">weighted sum</text><text x="292" y="157">+ bias</text><text x="477" y="137">tanh</text><text x="477" y="157">activation</text><text x="685" y="78">output yₜ</text><text x="685" y="218">new state hₜ</text></g>
+<g stroke="#536176" stroke-width="1.7" fill="none" marker-end="url(#arr2)"><path d="M145 112L230 130"/><path d="M145 202L230 158"/><path d="M350 142H420"/><path d="M530 128L615 75"/><path d="M530 158L615 210"/></g>
+<path d="M685 185V135H570V175" stroke="#39845b" stroke-dasharray="5 4" fill="none"/>
+<text x="400" y="255" fill="#536176" font-size="12">The new hidden state is carried to the next time step.</text>
+</g></svg></div><figcaption>Conceptual computation inside one time-step cell.</figcaption></figure>
+</section>
+
+<section class="card">
+<h2>4. Processing a complete sequence</h2>
+<p>Example input sequence:</p>
+<div class="math">X = [100, 105, 103, 110, 115]</div>
+<p>Initialize the hidden state to zero:</p>
+<div class="math">h₀ = [0, 0, 0]<sup>T</sup></div>
+<p>Then repeatedly apply the same recurrence:</p>
+<div class="math">h₁ = tanh(W<sub>xh</sub>x₁ + W<sub>hh</sub>h₀ + b<sub>h</sub>)</div>
+<div class="math">h₂ = tanh(W<sub>xh</sub>x₂ + W<sub>hh</sub>h₁ + b<sub>h</sub>)</div>
+<div class="math">h₃ = tanh(W<sub>xh</sub>x₃ + W<sub>hh</sub>h₂ + b<sub>h</sub>)</div>
+<div class="math">…</div>
+<div class="math">h₅ = tanh(W<sub>xh</sub>x₅ + W<sub>hh</sub>h₄ + b<sub>h</sub>)</div>
+<p>The network can produce an output at every step, or use only the final state to produce one prediction:</p>
+<div class="math">y = W<sub>hy</sub>h₅ + b<sub>y</sub></div>
+<div class="note">The sequence values in this example are illustrative. In practical time-series training, input features are usually scaled or normalized before being fed into the network.</div>
+</section>
+
+<section class="card">
+<h2>5. Expanded matrix form</h2>
+<p>For three hidden neurons and one input feature:</p>
+<div class="math">
+h<sub>t</sub> = tanh(
+[ w₁, w₂, w₃ ]<sup>T</sup>x<sub>t</sub>
++
+[ [r₁₁,r₁₂,r₁₃], [r₂₁,r₂₂,r₂₃], [r₃₁,r₃₂,r₃₃] ]
+h<sub>t−1</sub> + b<sub>h</sub>)
+</div>
+<p>Each hidden neuron receives the current input and all components of the previous hidden state. This lets different neurons learn different sequence patterns.</p>
+</section>
+
+<section class="card">
+<h2>6. Loss functions</h2>
+<p>If the network predicts a value at every time step, with target sequence T = [t₁, …, t<sub>T</sub>], mean squared error is:</p>
+<div class="math"><b>L = (1/T) Σ<sub>t=1</sub><sup>T</sup> (y<sub>t</sub> − t<sub>t</sub>)²</b></div>
+<p>If only the final output matters:</p>
+<div class="math">L = (y<sub>T</sub> − t<sub>T</sub>)²</div>
+<p>For classification, use binary or categorical cross-entropy as appropriate.</p>
+</section>
+
+<section class="card">
+<h2>7. Training: Backpropagation Through Time (BPTT)</h2>
+<p>To train an RNN, unfold it across time and apply the chain rule backward through the sequence. The error at one time step can depend on errors at later time steps.</p>
+<figure><div class="diagram">
+<svg viewBox="0 0 900 235" role="img" aria-label="Forward activations move left to right while backpropagation gradients move right to left">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#536176" stroke-width="1.5"/></marker><marker id="redarr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#b34a4a" stroke-width="1.5"/></marker></defs>
+<g font-family="Arial" text-anchor="middle">
+<g fill="#eaf1fc" stroke="#2457a7" stroke-width="1.6"><rect x="65" y="55" width="110" height="55" rx="8"/><rect x="270" y="55" width="110" height="55" rx="8"/><rect x="475" y="55" width="110" height="55" rx="8"/><rect x="680" y="55" width="110" height="55" rx="8"/></g>
+<g fill="#172033" font-size="14"><text x="120" y="87">h₁</text><text x="325" y="87">h₂</text><text x="530" y="87">h₃</text><text x="735" y="87">h₄</text></g>
+<g stroke="#536176" stroke-width="1.8" fill="none" marker-end="url(#arr3)"><path d="M177 82H264"/><path d="M382 82H469"/><path d="M587 82H674"/></g>
+<g stroke="#b34a4a" stroke-width="2" fill="none" marker-end="url(#redarr)"><path d="M680 165H592"/><path d="M475 165H387"/><path d="M270 165H182"/></g>
+<g fill="#536176" font-size="12"><text x="120" y="35">time 1</text><text x="325" y="35">time 2</text><text x="530" y="35">time 3</text><text x="735" y="35">time 4</text></g>
+<text x="450" y="135" fill="#2457a7" font-size="13">Forward pass →</text><text x="450" y="195" fill="#b34a4a" font-size="13">← Backward gradient flow</text>
+</g></svg></div><figcaption>During BPTT, the forward computation follows time order; gradients are propagated in reverse time order.</figcaption></figure>
+<h3>Step 1: output derivative</h3>
+<p>For a scalar linear output and mean squared error averaged over T steps, define:</p>
+<div class="math">q<sub>t</sub> = ∂L/∂y<sub>t</sub> = (2/T)(y<sub>t</sub> − t<sub>t</sub>)</div>
+<h3>Step 2: hidden-state error</h3>
+<p>Define δ<sub>t</sub> = ∂L/∂z<sub>t</sub>, where z<sub>t</sub> is the pre-activation hidden vector. Since h<sub>t</sub> affects both the current output and the next hidden state:</p>
+<div class="math"><b>δ<sub>t</sub> = (W<sub>hy</sub><sup>T</sup>q<sub>t</sub> + W<sub>hh</sub><sup>T</sup>δ<sub>t+1</sub>) ⊙ (1 − h<sub>t</sub>²)</b></div>
+<p>Here ⊙ means elementwise multiplication. The derivative of tanh is:</p>
+<div class="math">tanh′(z<sub>t</sub>) = 1 − tanh²(z<sub>t</sub>) = 1 − h<sub>t</sub>²</div>
+<p>At the final time step, set δ<sub>T+1</sub> = 0. For a loss on the final output only, q<sub>t</sub> = 0 at earlier time steps.</p>
+<h3>Step 3: gradients for shared parameters</h3>
+<div class="math">∂L/∂W<sub>xh</sub> = Σ<sub>t=1</sub><sup>T</sup> δ<sub>t</sub>x<sub>t</sub><sup>T</sup></div>
+<div class="math">∂L/∂W<sub>hh</sub> = Σ<sub>t=1</sub><sup>T</sup> δ<sub>t</sub>h<sub>t−1</sub><sup>T</sup></div>
+<div class="math">∂L/∂b<sub>h</sub> = Σ<sub>t=1</sub><sup>T</sup> δ<sub>t</sub></div>
+<div class="math">∂L/∂W<sub>hy</sub> = Σ<sub>t=1</sub><sup>T</sup> q<sub>t</sub>h<sub>t</sub><sup>T</sup></div>
+<div class="math">∂L/∂b<sub>y</sub> = Σ<sub>t=1</sub><sup>T</sup> q<sub>t</sub></div>
+<p>The recurrent weights are shared across time, so their gradient is the sum of contributions from every time step.</p>
+<h3>Step 4: update parameters</h3>
+<div class="math">W ← W − η · ∂L/∂W &nbsp;&nbsp; ; &nbsp;&nbsp; b ← b − η · ∂L/∂b</div>
+<p>η is the learning rate. In practice, optimizers such as Adam or SGD with momentum are commonly used.</p>
+<div class="warn"><strong>Assumptions:</strong> These BPTT equations are for a tanh hidden layer, a scalar linear output, and mean squared error. With sigmoid/softmax outputs or a different loss, the output derivative q<sub>t</sub> changes.</div>
+</section>
+
+<section class="card">
+<h2>8. Vanishing and exploding gradients</h2>
+<p>During BPTT, gradients pass through many recurrent steps. Repeated multiplication can make them shrink or grow rapidly.</p>
+<div class="grid">
+<div class="mini"><strong>Vanishing gradients</strong><div class="math">0.5 × 0.5 × 0.5 × … → 0</div><p>Earlier time steps receive tiny gradients, making long-term dependencies difficult to learn.</p></div>
+<div class="mini"><strong>Exploding gradients</strong><div class="math">2 × 2 × 2 × … → very large</div><p>Gradients become unstable and can cause extreme parameter updates.</p></div>
+</div>
+<p>Gradient clipping limits the gradient norm:</p>
+<div class="math">g ← g · min(1, c / ||g||)</div>
+<p>Here c is the maximum allowed norm. Gated networks such as LSTM and GRU help preserve useful information over longer sequences.</p>
+</section>
+
+<section class="card">
+<h2>9. Multiple input features</h2>
+<p>For a time-series task, each time step might contain closing price, trading volume, daily change, gold price, and oil price. With five input features and eight hidden neurons:</p>
+<table><tr><th>Variable</th><th>Dimension</th></tr>
+<tr><td>x<sub>t</sub></td><td>5 × 1</td></tr><tr><td>h<sub>t</sub></td><td>8 × 1</td></tr>
+<tr><td>W<sub>xh</sub></td><td>8 × 5</td></tr><tr><td>W<sub>hh</sub></td><td>8 × 8</td></tr>
+<tr><td>b<sub>h</sub></td><td>8 × 1</td></tr><tr><td>W<sub>hy</sub></td><td>1 × 8</td></tr><tr><td>b<sub>y</sub></td><td>1 × 1</td></tr></table>
+<p>The equations do not change:</p>
+<div class="math">h<sub>t</sub> = tanh(W<sub>xh</sub>x<sub>t</sub> + W<sub>hh</sub>h<sub>t−1</sub> + b<sub>h</sub>)</div>
+<div class="math">y<sub>t</sub> = W<sub>hy</sub>h<sub>t</sub> + b<sub>y</sub></div>
+</section>
+
+<section class="card">
+<h2>10. Common RNN input/output configurations</h2>
+<table><tr><th>Architecture</th><th>Input</th><th>Output</th><th>Example</th></tr>
+<tr><td>One-to-one</td><td>One value</td><td>One value</td><td>Ordinary neural network</td></tr>
+<tr><td>One-to-many</td><td>One input</td><td>Sequence</td><td>Sequence generation</td></tr>
+<tr><td>Many-to-one</td><td>Sequence</td><td>One output</td><td>Sentence sentiment classification</td></tr>
+<tr><td>Many-to-many</td><td>Sequence</td><td>Sequence</td><td>Sequence-to-sequence translation</td></tr>
+<tr><td>Many-to-many</td><td>Sequence</td><td>Output per step</td><td>Per-time-step labelling</td></tr></table>
+<figure><div class="diagram">
+<svg viewBox="0 0 900 310" role="img" aria-label="Many-to-one and many-to-many RNN configurations">
+<defs><marker id="arr4" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#536176" stroke-width="1.4"/></marker></defs>
+<g font-family="Arial" text-anchor="middle">
+<text x="220" y="30" font-size="17" font-weight="bold" fill="#172033">Many-to-one</text>
+<text x="680" y="30" font-size="17" font-weight="bold" fill="#172033">Many-to-many</text>
+<g fill="#eaf1fc" stroke="#2457a7"><rect x="55" y="85" width="70" height="48" rx="8"/><rect x="155" y="85" width="70" height="48" rx="8"/><rect x="255" y="85" width="70" height="48" rx="8"/></g>
+<g fill="#172033" font-size="13"><text x="90" y="114">RNN</text><text x="190" y="114">RNN</text><text x="290" y="114">RNN</text><text x="90" y="70">x₁</text><text x="190" y="70">x₂</text><text x="290" y="70">x₃</text><text x="220" y="195">one final prediction</text><text x="220" y="217" font-weight="bold">class / value</text></g>
+<g stroke="#536176" fill="none" marker-end="url(#arr4)"><path d="M126 109H150"/><path d="M226 109H250"/><path d="M90 135V165H290V138"/></g>
+<path d="M290 135V180" stroke="#39845b" stroke-width="1.7" marker-end="url(#arr4)"/>
+<g fill="#eaf1fc" stroke="#2457a7"><rect x="535" y="85" width="70" height="48" rx="8"/><rect x="635" y="85" width="70" height="48" rx="8"/><rect x="735" y="85" width="70" height="48" rx="8"/></g>
+<g fill="#172033" font-size="13"><text x="570" y="114">RNN</text><text x="670" y="114">RNN</text><text x="770" y="114">RNN</text><text x="570" y="70">x₁</text><text x="670" y="70">x₂</text><text x="770" y="70">x₃</text><text x="570" y="185">y₁</text><text x="670" y="185">y₂</text><text x="770" y="185">y₃</text></g>
+<g stroke="#536176" fill="none" marker-end="url(#arr4)"><path d="M606 109H630"/><path d="M706 109H730"/><path d="M570 135V165"/><path d="M670 135V165"/><path d="M770 135V165"/></g>
+<text x="450" y="265" fill="#536176" font-size="13">Illustrative patterns; exact output timing depends on the task.</text>
+</g></svg></div></figure>
+</section>
+
+<section class="card">
+<h2>11. Number of trainable parameters</h2>
+<p>For five input features, eight hidden neurons, and one scalar output:</p>
+<table><tr><th>Parameter group</th><th>Calculation</th><th>Count</th></tr>
+<tr><td>Input-to-hidden weights</td><td>8 × 5</td><td>40</td></tr>
+<tr><td>Recurrent weights</td><td>8 × 8</td><td>64</td></tr>
+<tr><td>Hidden biases</td><td>8</td><td>8</td></tr>
+<tr><td>Output weights</td><td>1 × 8</td><td>8</td></tr>
+<tr><td>Output bias</td><td>1</td><td>1</td></tr>
+<tr><th colspan="2">Total</th><th>121</th></tr></table>
+<div class="note">The parameter count does not grow with sequence length. The same weights are reused whether the input sequence has 10 or 1,000 time steps.</div>
+</section>
+
+<section class="card">
+<h2>12. Complete training algorithm</h2>
+<pre>Initialize Wxh, Whh, Why and biases
+Initialize hidden state h0 = zeros
+
+For each training sequence:
+
+    # Forward pass
+    For each time step t:
+        read input xt
+        ht = tanh(Wxh * xt + Whh * h(t-1) + bh)
+        yt = Why * ht + by
+
+    # Calculate loss
+    loss = compare predictions with targets
+
+    # Backpropagation Through Time
+    calculate gradients from final time step to first
+
+    # Update shared parameters
+    update Wxh, Whh, Why, bh, by
+
+Repeat for multiple epochs</pre>
+<p>In practical implementations, multiple sequences are processed in batches and an optimizer such as Adam is often used.</p>
+</section>
+
+<section class="card">
+<h2>13. What comes after a basic RNN?</h2>
+<table><tr><th>Architecture</th><th>Main idea</th></tr>
+<tr><td>Basic RNN</td><td>Passes a hidden state through time.</td></tr>
+<tr><td>LSTM</td><td>Uses gates and a cell state to manage long-term information.</td></tr>
+<tr><td>GRU</td><td>Uses a simpler set of gates than LSTM.</td></tr>
+<tr><td>Bidirectional RNN</td><td>Processes a sequence in forward and backward directions.</td></tr>
+<tr><td>Transformer</td><td>Uses attention rather than recurrent hidden-state updates.</td></tr></table>
+<div class="note"><strong>Recommended learning order:</strong> Basic RNN → LSTM → GRU → Bidirectional RNN → Transformer. LSTM is the natural next topic because it was designed to address the basic RNN's difficulty with long-term dependencies.</div>
+</section>
+
+<footer class="muted"><p>End of guide · RNN equations, diagrams, sequence processing, BPTT, and training.</p></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,606 @@
+/*
+ * LSTM and GRU time-series example in plain C
+ * ===========================================
+ *
+ * C counterpart of lstm_gru.py: train an LSTM or a GRU to predict the next
+ * value of a two-sine signal from the previous N values. Backpropagation
+ * Through Time, gradient clipping and Adam are written out by hand.
+ *
+ * Build:
+ *     gcc -std=c99 -O2 -Wall -Wextra lstm.c -o lstm -lm
+ *
+ * Run:
+ *     ./lstm                       (trains both, one after the other)
+ *     ./lstm --model lstm
+ *     ./lstm --model gru
+ *     ./lstm --model both --hidden-size 32 --sequence-length 50 --epochs 100
+ *     ./lstm --grad-check          (compare BPTT with numerical gradients)
+ *
+ * LSTM, with v_t = [x_t, h_{t-1}]:
+ *     f_t = sigmoid(W_f v_t + b_f)          forget gate
+ *     i_t = sigmoid(W_i v_t + b_i)          input gate
+ *     g_t = tanh   (W_g v_t + b_g)          candidate cell state
+ *     o_t = sigmoid(W_o v_t + b_o)          output gate
+ *     c_t = f_t * c_{t-1} + i_t * g_t
+ *     h_t = o_t * tanh(c_t)
+ *
+ * GRU (reset gate applied after the matrix product, as in PyTorch):
+ *     r_t = sigmoid(W_r v_t + b_r)          reset gate
+ *     z_t = sigmoid(W_z v_t + b_z)          update gate
+ *     n_t = tanh(W_nx x_t + r_t * (W_nh h_{t-1}) + b_n)    candidate state
+ *     h_t = (1 - z_t) * n_t + z_t * h_{t-1}
+ *
+ * Both:
+ *     y = W_y h_T + b_y
+ */
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SERIES_LENGTH 1200
+#define TRAIN_SPLIT 900
+
+/* Order of the weight blocks inside each cell type. */
+enum { LSTM_F, LSTM_I, LSTM_G, LSTM_O, LSTM_GATES };
+enum { GRU_R, GRU_Z, GRU_N, GRU_GATES };
+
+typedef enum { MODEL_LSTM, MODEL_GRU } ModelType;
+
+typedef struct {
+    ModelType type;
+    int gates;           /* G: 4 for LSTM, 3 for GRU */
+    int hidden;          /* H */
+    int v_size;          /* V: 1 input feature + H */
+    int seq_len;         /* T */
+    int param_count;
+
+    /* All parameters live in one array so Adam and clipping are simple loops.
+     * Layout: W[G][H][V], b[G][H], W_y[H], b_y */
+    double *params, *grads, *adam_m, *adam_v;
+    long adam_step;
+
+    /* Per-time-step values saved by the forward pass for BPTT. */
+    double *v;           /* T x V */
+    double *gate;        /* T x G x H */
+    double *h;           /* (T + 1) x H; row 0 is the zero initial state */
+    double *c;           /* LSTM only: (T + 1) x H cell states */
+    double *q;           /* GRU only: T x H, q_t = W_nh h_{t-1} */
+
+    /* BPTT scratch space. */
+    double *dh, *dc, *dv;
+} Network;
+
+static void *xcalloc(size_t count, size_t size)
+{
+    void *p = calloc(count, size);
+    if (!p) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    return p;
+}
+
+static double sigmoid(double x)
+{
+    return 1.0 / (1.0 + exp(-x));
+}
+
+static double uniform(double low, double high)
+{
+    return low + (high - low) * (rand() / (double)RAND_MAX);
+}
+
+/* Offsets into the flat parameter / gradient arrays. */
+static int w_offset(const Network *m, int gate)
+{
+    return gate * m->hidden * m->v_size;
+}
+
+static int b_offset(const Network *m, int gate)
+{
+    return m->gates * m->hidden * m->v_size + gate * m->hidden;
+}
+
+static int wy_offset(const Network *m)
+{
+    return b_offset(m, m->gates);
+}
+
+static int by_offset(const Network *m)
+{
+    return wy_offset(m) + m->hidden;
+}
+
+static void network_init(Network *m, ModelType type, int hidden, int seq_len)
+{
+    int H = hidden, V = hidden + 1, T = seq_len;
+    int G = (type == MODEL_LSTM) ? LSTM_GATES : GRU_GATES;
+
+    m->type = type;
+    m->gates = G;
+    m->hidden = H;
+    m->v_size = V;
+    m->seq_len = T;
+    m->param_count = G * H * (V + 1) + H + 1;
+    m->adam_step = 0;
+
+    m->params = xcalloc(m->param_count, sizeof(double));
+    m->grads = xcalloc(m->param_count, sizeof(double));
+    m->adam_m = xcalloc(m->param_count, sizeof(double));
+    m->adam_v = xcalloc(m->param_count, sizeof(double));
+
+    m->v = xcalloc((size_t)T * V, sizeof(double));
+    m->gate = xcalloc((size_t)T * G * H, sizeof(double));
+    m->h = xcalloc((size_t)(T + 1) * H, sizeof(double));
+    m->c = xcalloc((size_t)(T + 1) * H, sizeof(double));
+    m->q = xcalloc((size_t)T * H, sizeof(double));
+
+    m->dh = xcalloc(H, sizeof(double));
+    m->dc = xcalloc(H, sizeof(double));
+    m->dv = xcalloc(V, sizeof(double));
+
+    /* Same uniform(-1/sqrt(H), 1/sqrt(H)) initialization range as PyTorch. */
+    double limit = 1.0 / sqrt((double)H);
+    for (int p = 0; p < m->param_count; p++)
+        m->params[p] = uniform(-limit, limit);
+}
+
+static void network_free(Network *m)
+{
+    free(m->params);
+    free(m->grads);
+    free(m->adam_m);
+    free(m->adam_v);
+    free(m->v);
+    free(m->gate);
+    free(m->h);
+    free(m->c);
+    free(m->q);
+    free(m->dh);
+    free(m->dc);
+    free(m->dv);
+}
+
+/* b[j] + W[j] . v for one unit of one gate. */
+static double affine(const Network *m, int gate, int j, const double *v)
+{
+    const double *W = m->params + w_offset(m, gate) + j * m->v_size;
+    double sum = m->params[b_offset(m, gate) + j];
+
+    for (int n = 0; n < m->v_size; n++)
+        sum += W[n] * v[n];
+    return sum;
+}
+
+static void lstm_step(Network *m, int t)
+{
+    int H = m->hidden;
+    const double *v = m->v + t * m->v_size;
+    double *gate = m->gate + t * m->gates * H;
+    const double *c_prev = m->c + t * H;
+    double *c = m->c + (t + 1) * H;
+    double *h = m->h + (t + 1) * H;
+
+    for (int j = 0; j < H; j++) {
+        double f = sigmoid(affine(m, LSTM_F, j, v));
+        double i = sigmoid(affine(m, LSTM_I, j, v));
+        double g = tanh(affine(m, LSTM_G, j, v));
+        double o = sigmoid(affine(m, LSTM_O, j, v));
+
+        gate[LSTM_F * H + j] = f;
+        gate[LSTM_I * H + j] = i;
+        gate[LSTM_G * H + j] = g;
+        gate[LSTM_O * H + j] = o;
+
+        c[j] = f * c_prev[j] + i * g;
+        h[j] = o * tanh(c[j]);
+    }
+}
+
+static void gru_step(Network *m, int t)
+{
+    int H = m->hidden, V = m->v_size;
+    const double *v = m->v + t * V;
+    double *gate = m->gate + t * m->gates * H;
+    double *q = m->q + t * H;
+    const double *h_prev = m->h + t * H;
+    double *h = m->h + (t + 1) * H;
+
+    for (int j = 0; j < H; j++) {
+        double r = sigmoid(affine(m, GRU_R, j, v));
+        double z = sigmoid(affine(m, GRU_Z, j, v));
+
+        /* The candidate resets only the recurrent part of its input. */
+        const double *Wn = m->params + w_offset(m, GRU_N) + j * V;
+        q[j] = 0.0;
+        for (int k = 0; k < H; k++)
+            q[j] += Wn[1 + k] * h_prev[k];
+
+        double n = tanh(Wn[0] * v[0] + r * q[j]
+                        + m->params[b_offset(m, GRU_N) + j]);
+
+        gate[GRU_R * H + j] = r;
+        gate[GRU_Z * H + j] = z;
+        gate[GRU_N * H + j] = n;
+
+        h[j] = (1.0 - z) * n + z * h_prev[j];
+    }
+}
+
+/* Run seq_len input values through the cell and return the prediction. */
+static double network_forward(Network *m, const double *x)
+{
+    int H = m->hidden;
+
+    for (int t = 0; t < m->seq_len; t++) {
+        double *v = m->v + t * m->v_size;
+
+        v[0] = x[t];
+        memcpy(v + 1, m->h + t * H, H * sizeof(double));
+
+        if (m->type == MODEL_LSTM)
+            lstm_step(m, t);
+        else
+            gru_step(m, t);
+    }
+
+    const double *h_last = m->h + m->seq_len * H;
+    const double *Wy = m->params + wy_offset(m);
+    double y = m->params[by_offset(m)];
+    for (int j = 0; j < H; j++)
+        y += Wy[j] * h_last[j];
+    return y;
+}
+
+/*
+ * Accumulate gradients for one unit of one gate, given the gradient at its
+ * pre-activation, and pass the gradient back to the gate's input v.
+ */
+static void backprop_affine(Network *m, int gate, int j, double delta,
+                            const double *v)
+{
+    const double *W = m->params + w_offset(m, gate) + j * m->v_size;
+    double *dW = m->grads + w_offset(m, gate) + j * m->v_size;
+
+    m->grads[b_offset(m, gate) + j] += delta;
+    for (int n = 0; n < m->v_size; n++) {
+        dW[n] += delta * v[n];
+        m->dv[n] += W[n] * delta;
+    }
+}
+
+/* On entry m->dh and m->dc hold the gradients for h_t and c_t. */
+static void lstm_step_backward(Network *m, int t)
+{
+    int H = m->hidden;
+    const double *v = m->v + t * m->v_size;
+    const double *gate = m->gate + t * m->gates * H;
+    const double *c_prev = m->c + t * H;
+    const double *c = m->c + (t + 1) * H;
+
+    memset(m->dv, 0, m->v_size * sizeof(double));
+
+    for (int j = 0; j < H; j++) {
+        double f = gate[LSTM_F * H + j];
+        double i = gate[LSTM_I * H + j];
+        double g = gate[LSTM_G * H + j];
+        double o = gate[LSTM_O * H + j];
+        double tanh_c = tanh(c[j]);
+
+        double dc = m->dc[j] + m->dh[j] * o * (1.0 - tanh_c * tanh_c);
+        double d_o = m->dh[j] * tanh_c * o * (1.0 - o);
+
+        backprop_affine(m, LSTM_F, j, dc * c_prev[j] * f * (1.0 - f), v);
+        backprop_affine(m, LSTM_I, j, dc * g * i * (1.0 - i), v);
+        backprop_affine(m, LSTM_G, j, dc * i * (1.0 - g * g), v);
+        backprop_affine(m, LSTM_O, j, d_o, v);
+
+        m->dc[j] = dc * f;   /* flows to c_{t-1} */
+    }
+
+    /* v = [x_t, h_{t-1}], so the tail of dv flows to h_{t-1}. */
+    memcpy(m->dh, m->dv + 1, H * sizeof(double));
+}
+
+/* On entry m->dh holds the gradient for h_t. */
+static void gru_step_backward(Network *m, int t)
+{
+    int H = m->hidden, V = m->v_size;
+    const double *v = m->v + t * V;
+    const double *gate = m->gate + t * m->gates * H;
+    const double *q = m->q + t * H;
+    const double *h_prev = m->h + t * H;
+
+    memset(m->dv, 0, V * sizeof(double));
+
+    for (int j = 0; j < H; j++) {
+        double r = gate[GRU_R * H + j];
+        double z = gate[GRU_Z * H + j];
+        double n = gate[GRU_N * H + j];
+
+        double d_n = m->dh[j] * (1.0 - z) * (1.0 - n * n);
+        double d_z = m->dh[j] * (h_prev[j] - n) * z * (1.0 - z);
+        double d_r = d_n * q[j] * r * (1.0 - r);
+
+        backprop_affine(m, GRU_R, j, d_r, v);
+        backprop_affine(m, GRU_Z, j, d_z, v);
+
+        /* Candidate weights: input column first, then recurrent columns. */
+        const double *Wn = m->params + w_offset(m, GRU_N) + j * V;
+        double *dWn = m->grads + w_offset(m, GRU_N) + j * V;
+
+        m->grads[b_offset(m, GRU_N) + j] += d_n;
+        dWn[0] += d_n * v[0];
+        for (int k = 0; k < H; k++) {
+            dWn[1 + k] += d_n * r * h_prev[k];
+            m->dv[1 + k] += Wn[1 + k] * d_n * r;
+        }
+
+        /* Direct path from h_t to h_{t-1} through the update gate. */
+        m->dv[1 + j] += m->dh[j] * z;
+    }
+
+    memcpy(m->dh, m->dv + 1, H * sizeof(double));
+}
+
+/*
+ * Backpropagation Through Time for the most recent forward pass.
+ * dy is dLoss/dprediction. Gradients are added to m->grads.
+ */
+static void network_backward(Network *m, double dy)
+{
+    int H = m->hidden, T = m->seq_len;
+    const double *h_last = m->h + T * H;
+    const double *Wy = m->params + wy_offset(m);
+    double *dWy = m->grads + wy_offset(m);
+
+    m->grads[by_offset(m)] += dy;
+    for (int j = 0; j < H; j++) {
+        dWy[j] += dy * h_last[j];
+        m->dh[j] = dy * Wy[j];
+        m->dc[j] = 0.0;
+    }
+
+    for (int t = T - 1; t >= 0; t--) {
+        if (m->type == MODEL_LSTM)
+            lstm_step_backward(m, t);
+        else
+            gru_step_backward(m, t);
+    }
+}
+
+static void clip_gradients(Network *m, double max_norm)
+{
+    double sum = 0.0;
+    for (int p = 0; p < m->param_count; p++)
+        sum += m->grads[p] * m->grads[p];
+
+    double scale = max_norm / (sqrt(sum) + 1e-6);
+    if (scale < 1.0)
+        for (int p = 0; p < m->param_count; p++)
+            m->grads[p] *= scale;
+}
+
+static void adam_update(Network *m, double learning_rate)
+{
+    const double beta1 = 0.9, beta2 = 0.999, epsilon = 1e-8;
+
+    m->adam_step++;
+    double correction1 = 1.0 - pow(beta1, (double)m->adam_step);
+    double correction2 = 1.0 - pow(beta2, (double)m->adam_step);
+
+    for (int p = 0; p < m->param_count; p++) {
+        double g = m->grads[p];
+        m->adam_m[p] = beta1 * m->adam_m[p] + (1.0 - beta1) * g;
+        m->adam_v[p] = beta2 * m->adam_v[p] + (1.0 - beta2) * g * g;
+        m->params[p] -= learning_rate * (m->adam_m[p] / correction1)
+                      / (sqrt(m->adam_v[p] / correction2) + epsilon);
+    }
+}
+
+/* The input window for target index t is series[t - seq_len .. t - 1]. */
+static double evaluate(Network *m, const double *series, int start, int stop)
+{
+    double total = 0.0;
+    for (int t = start; t < stop; t++) {
+        double error = network_forward(m, series + t - m->seq_len) - series[t];
+        total += error * error;
+    }
+    return total / (stop - start);
+}
+
+static void shuffle(int *values, int count)
+{
+    for (int i = count - 1; i > 0; i--) {
+        int j = rand() % (i + 1);
+        int tmp = values[i];
+        values[i] = values[j];
+        values[j] = tmp;
+    }
+}
+
+static void train(Network *m, const double *series, int epochs, int batch_size,
+                  double learning_rate)
+{
+    int train_count = TRAIN_SPLIT - m->seq_len;
+    int *order = xcalloc(train_count, sizeof(int));
+
+    for (int i = 0; i < train_count; i++)
+        order[i] = m->seq_len + i;       /* target indices */
+
+    for (int epoch = 1; epoch <= epochs; epoch++) {
+        double total_loss = 0.0;
+        shuffle(order, train_count);
+
+        for (int first = 0; first < train_count; ) {
+            int remaining = train_count - first;
+            int n = remaining < batch_size ? remaining : batch_size;
+
+            memset(m->grads, 0, m->param_count * sizeof(double));
+            for (int s = first; s < first + n; s++) {
+                int target = order[s];
+                double y = network_forward(m, series + target - m->seq_len);
+                double error = y - series[target];
+
+                total_loss += error * error;
+                network_backward(m, 2.0 * error / n);   /* mean squared error */
+            }
+
+            clip_gradients(m, 1.0);
+            adam_update(m, learning_rate);
+            first += n;
+        }
+
+        if (epoch == 1 || epoch % 5 == 0 || epoch == epochs)
+            printf("Epoch %3d/%d | train MSE: %.6f | test MSE: %.6f\n",
+                   epoch, epochs, total_loss / train_count,
+                   evaluate(m, series, TRAIN_SPLIT, SERIES_LENGTH));
+    }
+
+    free(order);
+}
+
+/* Compare every BPTT gradient with a central finite difference. */
+static int gradient_check(Network *m, const double *series)
+{
+    const double eps = 1e-5;
+    const double *x = series;
+    double target = series[m->seq_len];
+    double worst = 0.0;
+
+    memset(m->grads, 0, m->param_count * sizeof(double));
+    network_backward(m, 2.0 * (network_forward(m, x) - target));
+
+    for (int p = 0; p < m->param_count; p++) {
+        double saved = m->params[p];
+
+        m->params[p] = saved + eps;
+        double plus = network_forward(m, x) - target;
+        m->params[p] = saved - eps;
+        double minus = network_forward(m, x) - target;
+        m->params[p] = saved;
+
+        double numeric = (plus * plus - minus * minus) / (2.0 * eps);
+        double scale = fabs(numeric) + fabs(m->grads[p]);
+        double diff = fabs(numeric - m->grads[p]) / (scale > 1e-4 ? scale : 1e-4);
+        if (diff > worst)
+            worst = diff;
+    }
+
+    int passed = worst < 1e-5;
+    printf("Gradient check over %d parameters: max relative error %.3e (%s)\n",
+           m->param_count, worst, passed ? "PASS" : "FAIL");
+    return passed;
+}
+
+static void usage(const char *program)
+{
+    fprintf(stderr,
+            "Usage: %s [--model lstm|gru|both]\n"
+            "          [--epochs N] [--batch-size N] [--learning-rate X]\n"
+            "          [--hidden-size N] [--sequence-length N] [--grad-check]\n",
+            program);
+}
+
+/* Parse a number in [min, max], or exit with a usage message. */
+static double parse_number(const char *program, const char *text,
+                           double min, double max)
+{
+    char *end;
+    double value = strtod(text, &end);
+
+    if (end == text || *end != '\0' || !(value >= min && value <= max)) {
+        fprintf(stderr, "Invalid value: %s\n", text);
+        usage(program);
+        exit(EXIT_FAILURE);
+    }
+    return value;
+}
+
+int main(int argc, char **argv)
+{
+    int epochs = 30, batch_size = 32, hidden = 8, seq_len = 20;
+    int check_only = 0;
+    int run_lstm = 1, run_gru = 1;
+    double learning_rate = 0.001;
+
+    for (int a = 1; a < argc; a++) {
+        const char *name = argv[a];
+
+        if (strcmp(name, "--grad-check") == 0) {
+            check_only = 1;
+            continue;
+        }
+        if (a + 1 >= argc) {
+            usage(argv[0]);
+            return EXIT_FAILURE;
+        }
+
+        const char *value = argv[++a];
+        if (strcmp(name, "--model") == 0) {
+            int both = strcmp(value, "both") == 0;
+            run_lstm = both || strcmp(value, "lstm") == 0;
+            run_gru = both || strcmp(value, "gru") == 0;
+            if (!run_lstm && !run_gru) {
+                fprintf(stderr, "Invalid model: %s\n", value);
+                usage(argv[0]);
+                return EXIT_FAILURE;
+            }
+        }
+        else if (strcmp(name, "--epochs") == 0)
+            epochs = (int)parse_number(argv[0], value, 1, 1000000);
+        else if (strcmp(name, "--batch-size") == 0)
+            batch_size = (int)parse_number(argv[0], value, 1, SERIES_LENGTH);
+        else if (strcmp(name, "--learning-rate") == 0)
+            learning_rate = parse_number(argv[0], value, 1e-12, 10.0);
+        else if (strcmp(name, "--hidden-size") == 0)
+            hidden = (int)parse_number(argv[0], value, 1, 1024);
+        else if (strcmp(name, "--sequence-length") == 0)
+            seq_len = (int)parse_number(argv[0], value, 1, TRAIN_SPLIT - 1);
+        else {
+            usage(argv[0]);
+            return EXIT_FAILURE;
+        }
+    }
+
+    /* Same signal as create_datasets() in lstm_gru.py. */
+    double series[SERIES_LENGTH];
+    for (int t = 0; t < SERIES_LENGTH; t++)
+        series[t] = sin(0.035 * t) + 0.25 * sin(0.11 * t + 0.5);
+
+    int status = EXIT_SUCCESS;
+    for (int type = MODEL_LSTM; type <= MODEL_GRU; type++) {
+        if ((type == MODEL_LSTM && !run_lstm) ||
+            (type == MODEL_GRU && !run_gru))
+            continue;
+
+        const char *label = (type == MODEL_LSTM) ? "LSTM" : "GRU";
+
+        /* Reseed so a model gets the same result alone or with "both". */
+        srand(42);
+
+        Network model;
+        network_init(&model, (ModelType)type, hidden, seq_len);
+
+        if (check_only) {
+            printf("%s: ", label);
+            if (!gradient_check(&model, series))
+                status = EXIT_FAILURE;
+        } else {
+            printf("\nTraining %s on cpu\n", label);
+            printf("Trainable parameters: %d\n", model.param_count);
+            train(&model, series, epochs, batch_size, learning_rate);
+
+            printf("\nExample predictions:\n");
+            for (int t = TRAIN_SPLIT; t < TRAIN_SPLIT + 5; t++)
+                printf("  target = % .4f | prediction = % .4f\n",
+                       series[t], network_forward(&model, series + t - seq_len));
+        }
+
+        network_free(&model);
+    }
+
+    return status;
+}

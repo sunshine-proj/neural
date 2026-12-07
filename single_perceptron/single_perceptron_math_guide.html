@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Single Perceptron Neural Network — Mathematical Guide</title>
+<style>
+  :root { color-scheme: light; --ink:#1f2937; --muted:#526273; --blue:#183153; --line:#d7e0ea; --panel:#f1f5f9; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#f5f7fa; color:var(--ink); font:16px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; }
+  main { max-width:960px; margin:32px auto; padding:40px 52px; background:white; box-shadow:0 4px 24px #0f172a12; }
+  h1 { color:var(--blue); text-align:center; line-height:1.2; margin:0 0 8px; font-size:2rem; }
+  .subtitle { text-align:center; color:var(--muted); margin:0 0 32px; }
+  h2 { color:var(--blue); margin:34px 0 10px; padding-bottom:5px; border-bottom:1px solid var(--line); font-size:1.35rem; }
+  h3 { color:#24527a; margin:20px 0 6px; font-size:1.05rem; }
+  p { margin:8px 0 12px; }
+  .formula { margin:12px 0; padding:12px 16px; text-align:center; background:var(--panel); border:1px solid var(--line); border-radius:7px; font-family: "Cambria Math", Cambria, Georgia, serif; font-size:1.12rem; overflow-wrap:anywhere; }
+  table { width:100%; border-collapse:collapse; margin:12px 0 18px; font-size:.94rem; }
+  th,td { border:1px solid var(--line); padding:9px 11px; text-align:left; vertical-align:top; }
+  th { background:#e8eef5; color:#1f3550; }
+  code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; background:#eef2f7; padding:1px 4px; border-radius:3px; }
+  .note { color:var(--muted); font-size:.9rem; }
+  @media (max-width:650px) { main { margin:0; padding:24px 18px; } h1 {font-size:1.65rem;} table {font-size:.86rem;} th,td {padding:7px;} }
+  @media print { body {background:white;} main {max-width:none; margin:0; padding:0; box-shadow:none;} h2,h3 {break-after:avoid;} table,.formula {break-inside:avoid;} }
+</style>
+</head>
+<body>
+<main>
+<h1>Single Perceptron Neural Network</h1>
+<p class="subtitle">Mathematical functions, weight updates, and learning algorithms</p>
+
+<p><strong>Overview.</strong> A single perceptron is a simple artificial neuron used for binary classification. It combines input values using weights and a bias, applies an activation function, and learns by adjusting its parameters based on prediction errors.</p>
+
+<h2>1. Single perceptron architecture</h2>
+<p>For <em>n</em> inputs, each input <em>xᵢ</em> has an associated weight <em>wᵢ</em>. The neuron also has a bias <em>b</em>. The weighted inputs are summed and passed through an activation function.</p>
+<div class="formula">z = Σᵢ₌₁ⁿ wᵢxᵢ + b</div>
+<div class="formula">ŷ = f(z) = f(Σᵢ₌₁ⁿ wᵢxᵢ + b)</div>
+<table><thead><tr><th>Symbol</th><th>Description</th></tr></thead><tbody>
+<tr><td>xᵢ</td><td>Input value (feature)</td></tr><tr><td>wᵢ</td><td>Weight associated with input xᵢ</td></tr>
+<tr><td>b</td><td>Bias (adjustable offset)</td></tr><tr><td>z</td><td>Weighted sum, or net input</td></tr>
+<tr><td>f(z)</td><td>Activation function</td></tr><tr><td>ŷ</td><td>Predicted output</td></tr><tr><td>y</td><td>Expected or actual output</td></tr>
+</tbody></table>
+
+<h2>2. Weight initialization</h2>
+<p>Weights are initialized before training. A common simple approach is small random values:</p>
+<div class="formula">wᵢ ~ U(−a, a) &nbsp;&nbsp; and &nbsp;&nbsp; b = 0</div>
+<p>Here U(−a, a) is a uniform distribution between −a and a. Example initial parameters: <code>w = [0.12, −0.35, 0.48]</code>, <code>b = 0</code>. Zero initialization can also work for a single classical perceptron; small random values are a common practical choice.</p>
+
+<h2>3. Weighted sum (net input)</h2>
+<p>The neuron multiplies each input by its corresponding weight, adds the results, and then adds the bias:</p>
+<div class="formula">z = w₁x₁ + w₂x₂ + … + wₙxₙ + b</div>
+<p><strong>Example</strong><br>Inputs: <code>x = [0.5, 0.8, 0.3]</code>; weights: <code>w = [0.4, 0.2, 0.7]</code>; bias: <code>b = −0.3</code>.</p>
+<div class="formula">z = (0.5 × 0.4) + (0.8 × 0.2) + (0.3 × 0.7) − 0.3 = 0.09</div>
+
+<h2>4. Activation functions</h2>
+<p>The activation function converts the weighted sum into an output.</p>
+<h3>A. Binary step (classical perceptron)</h3>
+<div class="formula">f(z) = 1 if z ≥ 0; otherwise f(z) = 0</div>
+<p>This produces a binary output: 0 or 1.</p>
+<h3>B. Sigmoid</h3>
+<div class="formula">f(z) = 1 / (1 + e<sup>−z</sup>)</div>
+<p>Its output is between 0 and 1. It is often used for binary classification with a probability-like score.</p>
+<h3>C. Hyperbolic tangent</h3>
+<div class="formula">f(z) = tanh(z)</div>
+<p>Its output is between −1 and 1.</p>
+<h3>D. ReLU (Rectified Linear Unit)</h3>
+<div class="formula">f(z) = max(0, z)</div>
+<p>ReLU is common in multilayer neural networks. The binary step function is the traditional activation for the classical perceptron learning rule.</p>
+
+<h2>5. Prediction</h2>
+<div class="formula">ŷ = f(Σᵢ₌₁ⁿ wᵢxᵢ + b)</div>
+<p>The predicted output ŷ is compared with the expected output y. Their difference is the prediction error.</p>
+
+<h2>6. Error and loss functions</h2>
+<h3>A. Classical perceptron error</h3>
+<div class="formula">e = y − ŷ</div>
+<table><thead><tr><th>Actual y</th><th>Predicted ŷ</th><th>Error e</th></tr></thead><tbody>
+<tr><td>1</td><td>1</td><td>0</td></tr><tr><td>1</td><td>0</td><td>1</td></tr>
+<tr><td>0</td><td>1</td><td>−1</td></tr><tr><td>0</td><td>0</td><td>0</td></tr>
+</tbody></table>
+<h3>B. Mean squared error (MSE)</h3>
+<div class="formula">MSE = (1/N) Σⱼ₌₁ᴺ (yⱼ − ŷⱼ)²</div>
+<p>MSE is commonly used for regression and differentiable learning approaches.</p>
+<h3>C. Binary cross-entropy</h3>
+<div class="formula">L = −(1/N) Σⱼ₌₁ᴺ [yⱼ ln(ŷⱼ) + (1−yⱼ) ln(1−ŷⱼ)]</div>
+<p>Binary cross-entropy is commonly paired with a sigmoid output. The classical perceptron rule instead updates parameters using classification errors.</p>
+
+<h2>7. Classical perceptron learning rule</h2>
+<p>The perceptron changes its weights in proportion to the input and the classification error.</p>
+<div class="formula">wᵢ(new) = wᵢ(old) + η e xᵢ</div>
+<div class="formula">b(new) = b(old) + η e</div>
+<p>Here η is the learning rate, e is the prediction error, and xᵢ is the input value.</p>
+<p><strong>Worked example</strong><br>Given <code>x = [0.5, 0.8, 0.3]</code>, <code>w = [0.4, 0.2, 0.7]</code>, <code>b = −0.3</code>, learning rate <code>η = 0.1</code>, actual output <code>y = 1</code>, and predicted output <code>ŷ = 0</code>:</p>
+<div class="formula">e = y − ŷ = 1</div>
+<div class="formula">w₁(new) = 0.4 + 0.1 × 1 × 0.5 = 0.45</div>
+<div class="formula">w₂(new) = 0.2 + 0.1 × 1 × 0.8 = 0.28</div>
+<div class="formula">w₃(new) = 0.7 + 0.1 × 1 × 0.3 = 0.73</div>
+<div class="formula">b(new) = −0.3 + 0.1 × 1 = −0.2</div>
+<p>Updated parameters: <code>w = [0.45, 0.28, 0.73]</code>, <code>b = −0.2</code>.</p>
+
+<h2>8. Complete learning algorithm</h2>
+<table><thead><tr><th>Step</th><th>Operation</th><th>Formula / action</th></tr></thead><tbody>
+<tr><td>1</td><td>Initialize parameters</td><td>Choose initial weights wᵢ and bias b.</td></tr>
+<tr><td>2</td><td>Select a training sample</td><td>Read input vector x and target y.</td></tr>
+<tr><td>3</td><td>Calculate weighted sum</td><td>z = Σ wᵢxᵢ + b</td></tr>
+<tr><td>4</td><td>Predict output</td><td>ŷ = f(z)</td></tr>
+<tr><td>5</td><td>Calculate error</td><td>e = y − ŷ</td></tr>
+<tr><td>6</td><td>Update weights</td><td>wᵢ ← wᵢ + ηexᵢ</td></tr>
+<tr><td>7</td><td>Update bias</td><td>b ← b + ηe</td></tr>
+<tr><td>8</td><td>Repeat</td><td>Process the training samples for multiple epochs.</td></tr>
+</tbody></table>
+<p>One complete pass through the training dataset is called an <strong>epoch</strong>. Training can stop when all training samples are classified correctly, a maximum number of epochs is reached, or another stopping criterion is met.</p>
+
+<h2>9. Gradient descent with a sigmoid neuron</h2>
+<p>The classical perceptron rule is different from gradient descent. A single sigmoid neuron can instead be trained using binary cross-entropy and gradient descent. First calculate:</p>
+<div class="formula">ŷ = σ(z) = 1 / (1 + e<sup>−z</sup>)</div>
+<p>For one training sample with binary cross-entropy loss, the gradients are:</p>
+<div class="formula">∂L/∂wᵢ = (ŷ − y)xᵢ</div>
+<div class="formula">∂L/∂b = ŷ − y</div>
+<p>Gradient descent updates parameters in the direction that reduces the loss:</p>
+<div class="formula">wᵢ(new) = wᵢ(old) − η(ŷ − y)xᵢ</div>
+<div class="formula">b(new) = b(old) − η(ŷ − y)</div>
+<p>A single sigmoid neuron trained this way is mathematically equivalent to logistic regression.</p>
+
+<h2>10. Mathematical reference</h2>
+<table><thead><tr><th>Operation</th><th>Formula</th></tr></thead><tbody>
+<tr><td>Weight initialization</td><td>wᵢ ~ U(−a, a)</td></tr>
+<tr><td>Bias initialization</td><td>b = 0</td></tr>
+<tr><td>Weighted sum</td><td>z = Σ wᵢxᵢ + b</td></tr>
+<tr><td>Binary step</td><td>f(z) = 1 if z ≥ 0; otherwise 0</td></tr>
+<tr><td>Sigmoid</td><td>f(z) = 1 / (1 + e<sup>−z</sup>)</td></tr>
+<tr><td>Prediction</td><td>ŷ = f(z)</td></tr>
+<tr><td>Classification error</td><td>e = y − ŷ</td></tr>
+<tr><td>MSE</td><td>MSE = (1/N) Σ (y − ŷ)²</td></tr>
+<tr><td>Perceptron weight update</td><td>wᵢ′ = wᵢ + ηexᵢ</td></tr>
+<tr><td>Perceptron bias update</td><td>b′ = b + ηe</td></tr>
+<tr><td>Gradient-descent weight update</td><td>wᵢ′ = wᵢ − η(ŷ − y)xᵢ</td></tr>
+<tr><td>Gradient-descent bias update</td><td>b′ = b − η(ŷ − y)</td></tr>
+</tbody></table>
+
+<h2>11. Limitations of a single perceptron</h2>
+<p>A single perceptron can learn only linearly separable classification problems. Examples it can learn include AND, OR, and NOT logic gates, as well as linear binary classification.</p>
+<p>It cannot learn XOR because XOR is not linearly separable. More complex problems require a multilayer perceptron (MLP), which adds hidden layers and nonlinear transformations.</p>
+
+<h2>12. Suggested implementation structure</h2>
+<table><thead><tr><th>Function</th><th>Responsibility</th></tr></thead><tbody>
+<tr><td><code>initialize_weights()</code></td><td>Initialize weights and bias.</td></tr>
+<tr><td><code>weighted_sum()</code></td><td>Calculate the net input z.</td></tr>
+<tr><td><code>activation()</code></td><td>Apply the chosen activation function.</td></tr>
+<tr><td><code>predict()</code></td><td>Generate a prediction.</td></tr>
+<tr><td><code>calculate_error()</code></td><td>Calculate prediction error.</td></tr>
+<tr><td><code>update_weights()</code></td><td>Adjust weights using the learning rule.</td></tr>
+<tr><td><code>update_bias()</code></td><td>Adjust the bias.</td></tr>
+<tr><td><code>train()</code></td><td>Run the learning algorithm over epochs.</td></tr>
+<tr><td><code>evaluate()</code></td><td>Measure accuracy and other performance metrics.</td></tr>
+</tbody></table>
+<p><strong>Learning recommendation.</strong> Implement both the classical perceptron learning rule and sigmoid-based gradient descent. Comparing their weight updates is a useful way to understand the transition from a simple perceptron to modern neural networks.</p>
+<p class="note">Note: This guide describes a single neuron. A classical perceptron uses a hard threshold and its error-driven update rule; sigmoid plus cross-entropy and gradient descent is more precisely a single-neuron logistic regression model.</p>
+</main>
+</body>
+</html>

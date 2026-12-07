@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CNN Mathematics Guide</title>
+<style>
+:root{--ink:#172033;--muted:#536176;--line:#d9e1ec;--blue:#2457a7;--pale:#eaf1fc}
+*{box-sizing:border-box}body{margin:0;background:#f3f6fb;color:var(--ink);font:16px/1.65 system-ui,Arial,sans-serif}
+main{max-width:1050px;margin:30px auto;padding:0 20px 45px}
+header,.card{background:white;border:1px solid var(--line);border-radius:14px;padding:25px;margin:18px 0;box-shadow:0 3px 14px #1428460b}
+h1{font-size:2.5rem;line-height:1.15;margin:8px 0}h2{font-size:1.5rem;border-bottom:1px solid var(--line);padding-bottom:8px}
+h3{margin:20px 0 6px}.muted{color:var(--muted)}.math{font:1.12rem Cambria,Georgia,serif;text-align:center;background:var(--pale);padding:12px;border-radius:8px;overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;margin:12px 0}th,td{border:1px solid var(--line);padding:9px;text-align:left}th{background:#edf2f9}
+.note{background:#f5f8fe;border-left:4px solid var(--blue);padding:10px 14px;margin:14px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.mini{border:1px solid var(--line);border-radius:9px;padding:12px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f1f4f8;padding:15px;border-radius:9px}
+svg{display:block;width:100%;min-width:760px;height:auto}.diagram{overflow-x:auto}
+@media print{body{background:white}main{max-width:none;margin:0}.card,header{box-shadow:none;break-inside:avoid}}
+</style></head>
+<body><main>
+<header><p class="muted">NEURAL NETWORKS · MATHEMATICS GUIDE</p>
+<h1>Convolutional Neural Networks (CNNs)</h1>
+<p class="muted">A worked example of a CNN classifying a 32 × 32 RGB image into cat, dog, or bird.</p>
+<p>A CNN learns filters that detect visual patterns: from edges and textures to shapes and object parts.</p></header>
+
+<section class="card"><h2>1. Example CNN architecture</h2>
+<p>The network uses two convolutional blocks followed by a fully connected classifier.</p>
+<div class="diagram">
+<svg viewBox="0 0 1000 330" role="img" aria-label="CNN architecture diagram">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#536176" stroke-width="1.4"/></marker></defs>
+<g font-family="Arial" text-anchor="middle">
+<g fill="#eaf1fc" stroke="#2457a7" stroke-width="1.5">
+<rect x="15" y="90" width="90" height="115" rx="8"/><rect x="130" y="90" width="90" height="115" rx="8"/><rect x="245" y="90" width="80" height="115" rx="8"/><rect x="350" y="90" width="90" height="115" rx="8"/><rect x="465" y="90" width="90" height="115" rx="8"/><rect x="580" y="90" width="80" height="115" rx="8"/><rect x="685" y="90" width="90" height="115" rx="8"/><rect x="800" y="90" width="80" height="115" rx="8"/><rect x="905" y="90" width="80" height="115" rx="8"/>
+</g>
+<g fill="#7fa4dc"><rect x="30" y="110" width="52" height="70"/><rect x="145" y="110" width="52" height="70"/><rect x="260" y="110" width="48" height="70"/><rect x="365" y="110" width="52" height="70"/><rect x="480" y="110" width="52" height="70"/><rect x="595" y="110" width="48" height="70"/><rect x="700" y="110" width="52" height="70"/></g>
+<g stroke="#536176" stroke-width="1.5" marker-end="url(#a)"><path d="M106 147H125"/><path d="M221 147H240"/><path d="M326 147H345"/><path d="M441 147H460"/><path d="M556 147H575"/><path d="M661 147H680"/><path d="M776 147H795"/><path d="M881 147H900"/></g>
+<g fill="#172033" font-size="13" font-weight="bold">
+<text x="60" y="65">Input</text><text x="175" y="65">Conv 1</text><text x="285" y="65">ReLU</text><text x="395" y="65">Pool 1</text><text x="510" y="65">Conv 2</text><text x="620" y="65">ReLU</text><text x="730" y="65">Pool 2</text><text x="840" y="65">Flatten</text><text x="945" y="65">Dense +</text><text x="945" y="80">Softmax</text></g>
+<g fill="#172033" font-size="12"><text x="60" y="230">32×32×3</text><text x="175" y="230">16 filters</text><text x="285" y="230">activation</text><text x="395" y="230">2×2 / 2</text><text x="510" y="230">32 filters</text><text x="620" y="230">activation</text><text x="730" y="230">2×2 / 2</text><text x="840" y="230">2048 values</text><text x="945" y="230">3 classes</text></g>
+<text x="500" y="290" fill="#536176" font-size="13">Feature extraction → dimensionality reduction → classification</text>
+</g></svg></div>
+<p class="muted">Conceptual diagram; feature-map stacks are shown symbolically and not to scale.</p>
+<table><tr><th>Stage</th><th>Operation</th><th>Output shape</th></tr>
+<tr><td>Input</td><td>RGB image</td><td>32 × 32 × 3</td></tr>
+<tr><td>Conv 1 + ReLU</td><td>16 filters, 3 × 3, padding 1</td><td>32 × 32 × 16</td></tr>
+<tr><td>Max pool 1</td><td>2 × 2, stride 2</td><td>16 × 16 × 16</td></tr>
+<tr><td>Conv 2 + ReLU</td><td>32 filters, 3 × 3, padding 1</td><td>16 × 16 × 32</td></tr>
+<tr><td>Max pool 2</td><td>2 × 2, stride 2</td><td>8 × 8 × 32</td></tr>
+<tr><td>Flatten</td><td>Reshape</td><td>2048</td></tr>
+<tr><td>Dense + ReLU</td><td>64 neurons</td><td>64</td></tr>
+<tr><td>Output + softmax</td><td>3 classes</td><td>3</td></tr></table></section>
+
+<section class="card"><h2>2. Input image tensor</h2>
+<p>An image is represented as a tensor:</p><div class="math">X ∈ ℝ<sup>H × W × C</sup></div>
+<p>For this example, H = 32, W = 32, and C = 3 (red, green, blue). Pixel values are commonly normalized from [0,255] to [0,1].</p></section>
+
+<section class="card"><h2>3. Convolution: applying a filter</h2>
+<p>A filter (kernel) is a small matrix of learnable weights. It slides across the image and computes a weighted sum.</p>
+<div class="math">K = [ [1, 0, −1], [1, 0, −1], [1, 0, −1] ]</div>
+<p>This example kernel responds to vertical edges. For a single-channel input:</p>
+<div class="math">Z(i,j) = Σ<sub>m</sub> Σ<sub>n</sub> X(i+m,j+n) K(m,n) + b</div>
+<div class="grid"><div class="mini"><b>Image patch</b><div class="math">[ [3,0,1], [2,5,6], [1,4,2] ]</div></div>
+<div class="mini"><b>Kernel</b><div class="math">[ [1,0,−1], [1,0,−1], [1,0,−1] ]</div></div>
+<div class="mini"><b>Output (b = 0)</b><div class="math">(3−1)+(2−6)+(1−2) = −3</div></div></div>
+<div class="note">Many deep-learning libraries technically implement cross-correlation (without flipping the kernel), although the operation is commonly called convolution.</div>
+<h3>Multiple channels and filters</h3><p>An RGB filter spans all three channels and has shape 3 × 3 × 3. Sixteen such filters produce sixteen feature maps:</p>
+<div class="math">K ∈ ℝ<sup>3 × 3 × 3 × 16</sup> → output 32 × 32 × 16</div>
+<p>For input size I, kernel K, padding P, and stride S:</p><div class="math">O = floor((I − K + 2P) / S) + 1</div>
+<p>For I = 32, K = 3, P = 1, S = 1, the output size is 32.</p></section>
+
+<section class="card"><h2>4. ReLU activation</h2><div class="math">ReLU(x) = max(0,x)</div>
+<p>ReLU is applied elementwise: negative values become zero and positive values remain. Tensor shape stays 32 × 32 × 16.</p></section>
+
+<section class="card"><h2>5. Max pooling</h2><p>Max pooling reduces spatial size by taking the largest value in each local window. Example with 2 × 2 windows and stride 2:</p>
+<div class="grid"><div class="mini"><b>Input</b><div class="math">[ [1,3,2,4], [5,6,1,2], [7,2,8,3], [1,4,2,9] ]</div></div>
+<div class="mini"><b>Output</b><div class="math">[ [6,4], [7,9] ]</div></div></div>
+<div class="math">32 × 32 × 16 → 16 × 16 × 16</div><p>Pooling has no trainable weights.</p></section>
+
+<section class="card"><h2>6. Second convolutional block</h2><p>The second convolution receives 16 × 16 × 16 input and uses 32 filters, each of size 3 × 3 × 16.</p>
+<div class="math">Z₂(i,j,k) = Σ<sub>c=0</sub><sup>15</sup> Σ<sub>m,n=0</sub><sup>2</sup> A₁(i+m,j+n,c) K₂(m,n,c,k) + b<sub>k</sub></div>
+<p>With stride 1 and padding 1, output after ReLU is 16 × 16 × 32. The next 2 × 2 max-pooling layer produces:</p><div class="math">8 × 8 × 32</div></section>
+
+<section class="card"><h2>7. Flattening</h2><p>Reshape the final feature tensor into a vector:</p><div class="math">8 × 8 × 32 = 2048 → F ∈ ℝ<sup>2048</sup></div>
+<p>Flattening changes shape, not values, and adds no trainable parameters.</p></section>
+
+<section class="card"><h2>8. Fully connected layer</h2><p>Connect the 2048 features to 64 neurons:</p>
+<div class="math">W₅ ∈ ℝ<sup>64 × 2048</sup>, B₅ ∈ ℝ<sup>64</sup></div>
+<div class="math">Z₅ = W₅F + B₅ &nbsp;&nbsp; ; &nbsp;&nbsp; A₅ = ReLU(Z₅)</div></section>
+
+<section class="card"><h2>9. Output layer: three classes</h2><p>The output layer has one neuron per class: cat, dog, bird.</p>
+<div class="math">W₆ ∈ ℝ<sup>3 × 64</sup>, B₆ ∈ ℝ<sup>3</sup></div><div class="math">Z₆ = W₆A₅ + B₆</div>
+<p>Softmax converts logits to probabilities:</p><div class="math">y<sub>i</sub> = exp(z<sub>i</sub>) / Σ<sub>j=1</sub><sup>3</sup> exp(z<sub>j</sub>)</div>
+<p>Example [0.75, 0.20, 0.05] means 75% cat, 20% dog, 5% bird. The probabilities sum to 1.</p></section>
+
+<section class="card"><h2>10. Loss function</h2><p>For a single-label, three-class task, use categorical cross-entropy:</p>
+<div class="math">L = −Σ<sub>i=1</sub><sup>3</sup> t<sub>i</sub> ln(y<sub>i</sub>)</div>
+<p>If cat is correct, target T = [1,0,0]. With prediction [0.75,0.20,0.05]:</p><div class="math">L = −ln(0.75) ≈ 0.288</div></section>
+
+<section class="card"><h2>11. Backpropagation</h2><p>Backpropagation calculates gradients of the loss with respect to every trainable parameter.</p>
+<h3>Output layer (softmax + cross-entropy)</h3><div class="math">δ₆ = Y − T</div><div class="math">∂L/∂W₆ = δ₆ A₅<sup>T</sup> ; ∂L/∂B₆ = δ₆</div>
+<h3>Dense hidden layer</h3><div class="math">δ₅ = (W₆<sup>T</sup>δ₆) ⊙ ReLU′(Z₅)</div><div class="math">∂L/∂W₅ = δ₅F<sup>T</sup> ; ∂L/∂B₅ = δ₅</div>
+<p>⊙ means elementwise multiplication. ReLU′(z) is 1 for z &gt; 0 and 0 for z &lt; 0.</p>
+<h3>Through flattening and pooling</h3><ul><li>Flatten backward reshapes the gradient to the preceding tensor shape.</li><li>Max-pooling backward routes the gradient to the input position that was the maximum in each pooling window.</li></ul>
+<h3>Convolutional filter gradients</h3><p>Let G(i,j,k) = ∂L/∂Z(i,j,k) be the gradient at a convolution output:</p>
+<div class="math">∂L/∂K(m,n,c,k) = Σ<sub>i,j</sub> G(i,j,k) X(i+m,j+n,c)</div>
+<div class="math">∂L/∂b<sub>k</sub> = Σ<sub>i,j</sub> G(i,j,k)</div>
+<p>The gradient with respect to the convolution input is also calculated and propagated to the preceding layer. The same procedure applies to both convolutional layers.</p>
+<h3>Gradient descent</h3><div class="math">W ← W − η · ∂L/∂W &nbsp; ; &nbsp; K ← K − η · ∂L/∂K</div>
+<div class="math">B ← B − η · ∂L/∂B &nbsp; ; &nbsp; b ← b − η · ∂L/∂b</div>
+<p>η is the learning rate. Optimizers such as SGD with momentum or Adam are commonly used.</p></section>
+
+<section class="card"><h2>12. Trainable parameters</h2><table><tr><th>Layer</th><th>Calculation</th><th>Parameters</th></tr>
+<tr><td>Conv 1</td><td>(3 × 3 × 3 + 1) × 16</td><td>448</td></tr>
+<tr><td>Conv 2</td><td>(3 × 3 × 16 + 1) × 32</td><td>4,640</td></tr>
+<tr><td>Dense</td><td>2048 × 64 + 64</td><td>131,136</td></tr>
+<tr><td>Output</td><td>64 × 3 + 3</td><td>195</td></tr>
+<tr><th colspan="2">Total</th><th>136,419</th></tr></table>
+<div class="note">The dense layer contains most of the parameters in this example. Global average pooling or a smaller classifier head can reduce that count.</div></section>
+
+<section class="card"><h2>13. Training loop (high level)</h2>
+<pre>for each training batch:
+    images, labels = load_batch()
+
+    # Forward pass
+    x = relu(conv1(images))
+    x = max_pool(x)
+    x = relu(conv2(x))
+    x = max_pool(x)
+    features = flatten(x)
+    hidden = relu(dense(features))
+    probabilities = softmax(output_layer(hidden))
+
+    # Loss, backpropagation, parameter update
+    loss = cross_entropy(probabilities, labels)
+    gradients = backpropagate(loss)
+    optimizer.update(all_trainable_parameters, gradients)</pre>
+<p>Repeat over many batches and epochs. Use validation data to monitor performance on images not used for training.</p></section>
+
+<section class="card"><h2>14. CNN compared with a fully connected DNN</h2>
+<table><tr><th>Fully connected DNN</th><th>CNN</th></tr>
+<tr><td>Often flattens image input early.</td><td>Preserves spatial structure through convolutional stages.</td></tr>
+<tr><td>Neurons can connect to every input value.</td><td>Filters connect to local image regions.</td></tr>
+<tr><td>Weights generally differ by input location.</td><td>Filter weights are shared across image locations.</td></tr>
+<tr><td>Can require many parameters for images.</td><td>Local connectivity and weight sharing can be more parameter-efficient.</td></tr></table></section>
+
+<section class="card"><h2>15. Suggested practical exercise</h2><p>Implement a small CNN forward pass using NumPy:</p>
+<ul><li>Input: 8 × 8 grayscale image.</li><li>Convolution: 2 filters, each 3 × 3.</li><li>ReLU activation.</li><li>2 × 2 max pooling.</li><li>Flatten the result.</li><li>Dense layer with 4 neurons.</li><li>Output layer with 3 neurons and softmax.</li></ul>
+<p>First implement the forward pass and verify every tensor shape. Then add cross-entropy loss and backpropagation. The small dimensions make indexing and gradient flow easier to inspect.</p></section>
+<footer class="muted"><p>End of guide · CNN mathematics and a worked three-class image-classification example.</p></footer>
+</main></body></html>

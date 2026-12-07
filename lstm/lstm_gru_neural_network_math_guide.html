@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LSTM and GRU — Mathematical Guide</title>
+<style>
+:root{--ink:#172033;--muted:#536176;--line:#d8e0eb;--blue:#2563eb;--teal:#0f766e;--purple:#7c3aed;--orange:#c2410c}
+*{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:var(--ink);font:16px/1.65 system-ui,Arial,sans-serif}main{max-width:1050px;margin:28px auto;padding:0 18px 50px}.page{background:white;border:1px solid var(--line);border-radius:16px;padding:clamp(20px,4vw,46px);box-shadow:0 8px 28px #1720330b}h1{font-size:clamp(2rem,4vw,3rem);line-height:1.12;margin:.2em 0}h2{font-size:1.6rem;margin:2em 0 .5em;border-bottom:2px solid var(--line);padding-bottom:.25em}h3{margin:1.3em 0 .4em;color:#263b59}.lead,.muted{color:var(--muted)}.eyebrow{color:var(--blue);font-size:.8rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}.callout{background:#eef4ff;border-left:4px solid var(--blue);padding:13px 17px;margin:16px 0;border-radius:0 9px 9px 0}.note{background:#f8fafc;border:1px solid var(--line);padding:13px 16px;border-radius:9px;margin:14px 0}.eq{font:1.08rem Georgia,serif;text-align:center;background:#f8fafc;border:1px solid #e5eaf1;border-radius:8px;padding:11px;margin:10px 0;overflow-x:auto}.eqs{display:grid;gap:7px}table{width:100%;border-collapse:collapse;margin:13px 0;font-size:.94rem}th,td{border:1px solid var(--line);padding:8px 10px;text-align:left}th{background:#f1f5f9}svg{width:100%;height:auto;background:#fbfdff;border:1px solid var(--line);border-radius:12px;margin:14px 0}.caption{text-align:center;color:var(--muted);font-size:.88rem;margin-top:-8px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.card{border:1px solid var(--line);border-radius:10px;padding:14px}.card h3{margin-top:0}.toc{columns:2}.foot{border-top:1px solid var(--line);padding-top:14px;margin-top:30px;color:var(--muted);font-size:.9rem}@media(max-width:600px){main{margin:8px auto;padding:0 8px 25px}.page{padding:17px 14px}.toc{columns:1}table{font-size:.82rem}}@media print{body{background:white}.page{box-shadow:none;border:0;padding:0}main{margin:0;padding:0}h2{break-after:avoid}svg,.eq,.card{break-inside:avoid}}
+</style></head><body><main><article class="page">
+<div class="eyebrow">Neural networks · mathematical guide</div><h1>LSTM and GRU Neural Networks</h1>
+<p class="lead">A mathematical guide to gated recurrent networks: their internal states, gates, forward calculations, parameter counts, and training through time.</p>
+<div class="callout"><b>Central idea:</b> an ordinary RNN repeatedly transforms its hidden state. LSTM and GRU add gates that learn how much information to retain, update, or expose. This helps preserve useful information across longer sequences.</div>
+<h2>Contents</h2><ol class="toc"><li>From RNN to gated networks</li><li>LSTM architecture and equations</li><li>GRU architecture and equations</li><li>Matrix dimensions</li><li>Trainable parameter counts</li><li>Training and BPTT</li><li>Comparison</li><li>Practical exercise</li><li>What comes next</li></ol>
+
+<h2>1. From ordinary RNN to gated RNNs</h2>
+<p>An ordinary recurrent neural network receives one input vector at each time step and carries information in a hidden state:</p>
+<div class="eq">h<sub>t</sub> = tanh(W<sub>xh</sub>x<sub>t</sub> + W<sub>hh</sub>h<sub>t−1</sub> + b<sub>h</sub>)</div>
+<p>During training, gradients must travel backwards through many repeated steps. They can become very small (vanishing gradients) or very large (exploding gradients). LSTM and GRU introduce gates—learned values, usually between 0 and 1—that regulate information flow.</p>
+<svg viewBox="0 0 900 220" role="img" aria-label="Unrolled recurrent sequence">
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#42536b" stroke-width="1.4"/></marker></defs>
+<g font-family="Arial" text-anchor="middle"><text x="450" y="27" font-size="17" font-weight="bold" fill="#26364d">Sequence processed one time step at a time</text>
+<g fill="#eaf1ff" stroke="#2563eb" stroke-width="2"><rect x="65" y="78" width="140" height="65" rx="10"/><rect x="275" y="78" width="140" height="65" rx="10"/><rect x="485" y="78" width="140" height="65" rx="10"/><rect x="695" y="78" width="140" height="65" rx="10"/></g>
+<g fill="#173b80" font-size="14" font-weight="bold"><text x="135" y="105">Cell / step 1</text><text x="135" y="126">h₁</text><text x="345" y="105">Cell / step 2</text><text x="345" y="126">h₂</text><text x="555" y="105">Cell / step 3</text><text x="555" y="126">h₃</text><text x="765" y="105">Cell / step T</text><text x="765" y="126">hT</text></g>
+<g stroke="#42536b" stroke-width="2" fill="none" marker-end="url(#ar)"><path d="M205 110H270M415 110H480M625 110H690M135 72V49M345 72V49M555 72V49M765 72V49"/></g>
+<g fill="#536176" font-size="13"><text x="135" y="42">x₁</text><text x="345" y="42">x₂</text><text x="555" y="42">x₃</text><text x="765" y="42">xT</text><text x="450" y="184">The same learned cell parameters are reused at every time step.</text><text x="450" y="204" font-size="11">Illustrative unrolled sequence; intermediate steps are omitted.</text></g></g></svg>
+<p class="caption">Unrolling makes the recurrent computation across time visible. The cells share weights.</p>
+
+<h2>2. LSTM — Long Short-Term Memory</h2>
+<p>LSTM maintains two vectors at every time step:</p><ul><li><b>Hidden state h<sub>t</sub>:</b> current representation passed forward and often used to produce output.</li><li><b>Cell state c<sub>t</sub>:</b> a memory path that can carry information over many time steps.</li></ul>
+<p>A standard LSTM has three gates—forget, input, and output—and a candidate cell update.</p>
+<svg viewBox="0 0 900 390" role="img" aria-label="LSTM cell with three gates and memory path">
+<defs><marker id="la" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#42536b" stroke-width="1.4"/></marker></defs>
+<g font-family="Arial" font-size="14" stroke="#42536b" stroke-width="1.5" fill="#1f2d42">
+<rect x="25" y="145" width="105" height="54" rx="9" fill="#fff2e8" stroke="#c2410c"/><text x="77" y="168" text-anchor="middle" stroke="none" font-weight="bold">xₜ</text><text x="77" y="186" text-anchor="middle" stroke="none" font-size="11">input</text>
+<rect x="25" y="260" width="105" height="54" rx="9" fill="#eaf1ff" stroke="#2563eb"/><text x="77" y="283" text-anchor="middle" stroke="none" font-weight="bold">hₜ₋₁</text><text x="77" y="301" text-anchor="middle" stroke="none" font-size="11">previous state</text>
+<rect x="190" y="35" width="150" height="56" rx="9" fill="#fff7ed" stroke="#c2410c"/><text x="265" y="58" text-anchor="middle" stroke="none" font-weight="bold">Forget gate</text><text x="265" y="77" text-anchor="middle" stroke="none">fₜ = σ(...)</text>
+<rect x="190" y="130" width="150" height="56" rx="9" fill="#ecfdf5" stroke="#0f766e"/><text x="265" y="153" text-anchor="middle" stroke="none" font-weight="bold">Input gate</text><text x="265" y="172" text-anchor="middle" stroke="none">iₜ = σ(...)</text>
+<rect x="190" y="225" width="150" height="56" rx="9" fill="#f3e8ff" stroke="#7c3aed"/><text x="265" y="248" text-anchor="middle" stroke="none" font-weight="bold">Candidate</text><text x="265" y="267" text-anchor="middle" stroke="none">c̃ₜ = tanh(...)</text>
+<rect x="420" y="115" width="180" height="90" rx="11" fill="#eaf1ff" stroke="#2563eb" stroke-width="2"/><text x="510" y="143" text-anchor="middle" stroke="none" font-weight="bold">Cell-state update</text><text x="510" y="167" text-anchor="middle" stroke="none">cₜ = fₜ ⊙ cₜ₋₁</text><text x="510" y="187" text-anchor="middle" stroke="none">+ iₜ ⊙ c̃ₜ</text>
+<rect x="665" y="35" width="155" height="56" rx="9" fill="#fff7ed" stroke="#c2410c"/><text x="742" y="58" text-anchor="middle" stroke="none" font-weight="bold">Output gate</text><text x="742" y="77" text-anchor="middle" stroke="none">oₜ = σ(...)</text>
+<rect x="665" y="225" width="155" height="65" rx="9" fill="#ecfdf5" stroke="#0f766e"/><text x="742" y="251" text-anchor="middle" stroke="none" font-weight="bold">Hidden state</text><text x="742" y="272" text-anchor="middle" stroke="none">hₜ = oₜ ⊙ tanh(cₜ)</text>
+<g fill="none" marker-end="url(#la)"><path d="M130 170H160V63H185M160 170H185M160 170V253H185M130 287H170V80H185M170 158H185M170 253H185"/><path d="M340 63H380V140H415M340 158H415M340 253H380V183H415"/><path d="M600 140H630V63H660M600 180H630V255H660M130 287H390V198H415"/></g>
+<path d="M742 35V18H510V110" fill="none" stroke="#0f766e" stroke-dasharray="5 4"/>
+<path d="M742 290V345H860" fill="none" marker-end="url(#la)"/><path d="M510 115V18H860" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#la)"/>
+<text x="860" y="15" text-anchor="end" stroke="none" fill="#0f766e" font-size="12">cell memory cₜ</text><text x="860" y="365" text-anchor="end" stroke="none" fill="#0f766e" font-size="12">hidden state hₜ</text>
+<text x="450" y="385" text-anchor="middle" stroke="none" fill="#536176" font-size="11">Schematic: gate boxes abbreviate affine transformations.</text></g></svg>
+<p class="caption">Conceptual LSTM cell. Each gate receives current input x<sub>t</sub> and previous hidden state h<sub>t−1</sub>; the cell update also uses c<sub>t−1</sub>.</p>
+<h3>2.1 Forget gate</h3><p>The forget gate determines how much of the previous cell state to retain:</p>
+<div class="eq">f<sub>t</sub> = σ(W<sub>f</sub>x<sub>t</sub> + U<sub>f</sub>h<sub>t−1</sub> + b<sub>f</sub>)</div>
+<div class="eq">σ(z) = 1 / (1 + e<sup>−z</sup>) &nbsp; with output between 0 and 1</div>
+<table><tr><th>Gate value</th><th>Interpretation</th></tr><tr><td>0</td><td>Discard that component of old memory.</td></tr><tr><td>0.2</td><td>Retain 20%.</td></tr><tr><td>0.5</td><td>Retain 50%.</td></tr><tr><td>1</td><td>Retain all of that component.</td></tr></table>
+<h3>2.2 Input gate and candidate memory</h3>
+<div class="eq">i<sub>t</sub> = σ(W<sub>i</sub>x<sub>t</sub> + U<sub>i</sub>h<sub>t−1</sub> + b<sub>i</sub>)</div>
+<div class="eq">c̃<sub>t</sub> = tanh(W<sub>c</sub>x<sub>t</sub> + U<sub>c</sub>h<sub>t−1</sub> + b<sub>c</sub>)</div>
+<p>The input gate controls how much candidate information is written to memory. tanh maps values into (−1, 1).</p>
+<h3>2.3 Update cell state</h3>
+<div class="eq">c<sub>t</sub> = f<sub>t</sub> ⊙ c<sub>t−1</sub> + i<sub>t</sub> ⊙ c̃<sub>t</sub></div>
+<p><b>⊙</b> means element-by-element multiplication. The first term retains old memory; the second adds selected candidate information.</p>
+<div class="note"><b>Numerical example — one component:</b><br>c<sub>t−1</sub>=0.8, f<sub>t</sub>=0.9, i<sub>t</sub>=0.3, c̃<sub>t</sub>=0.5<br>c<sub>t</sub>=0.9×0.8+0.3×0.5=<b>0.87</b>.</div>
+<h3>2.4 Output gate and hidden state</h3>
+<div class="eq">o<sub>t</sub> = σ(W<sub>o</sub>x<sub>t</sub> + U<sub>o</sub>h<sub>t−1</sub> + b<sub>o</sub>)</div>
+<div class="eq">h<sub>t</sub> = o<sub>t</sub> ⊙ tanh(c<sub>t</sub>)</div>
+<p>The output gate controls which parts of cell memory are exposed through the hidden state.</p>
+<h3>2.5 Complete LSTM forward pass</h3>
+<div class="eqs"><div class="eq">f<sub>t</sub>=σ(W<sub>f</sub>x<sub>t</sub>+U<sub>f</sub>h<sub>t−1</sub>+b<sub>f</sub>)</div><div class="eq">i<sub>t</sub>=σ(W<sub>i</sub>x<sub>t</sub>+U<sub>i</sub>h<sub>t−1</sub>+b<sub>i</sub>)</div><div class="eq">c̃<sub>t</sub>=tanh(W<sub>c</sub>x<sub>t</sub>+U<sub>c</sub>h<sub>t−1</sub>+b<sub>c</sub>)</div><div class="eq">c<sub>t</sub>=f<sub>t</sub>⊙c<sub>t−1</sub>+i<sub>t</sub>⊙c̃<sub>t</sub></div><div class="eq">o<sub>t</sub>=σ(W<sub>o</sub>x<sub>t</sub>+U<sub>o</sub>h<sub>t−1</sub>+b<sub>o</sub>)</div><div class="eq">h<sub>t</sub>=o<sub>t</sub>⊙tanh(c<sub>t</sub>)</div><div class="eq">y<sub>t</sub>=W<sub>y</sub>h<sub>t</sub>+b<sub>y</sub> &nbsp; (linear regression output)</div></div>
+
+<h2>3. GRU — Gated Recurrent Unit</h2>
+<p>GRU simplifies the LSTM design. A standard GRU has one hidden state and two gates—update and reset. It has no separate cell state.</p>
+<svg viewBox="0 0 900 315" role="img" aria-label="GRU cell with update and reset gates and candidate state">
+<defs><marker id="ga" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#42536b" stroke-width="1.4"/></marker></defs>
+<g font-family="Arial" font-size="14" stroke="#42536b" stroke-width="1.5" fill="#1f2d42">
+<rect x="25" y="55" width="110" height="52" rx="9" fill="#fff2e8" stroke="#c2410c"/><text x="80" y="77" text-anchor="middle" stroke="none" font-weight="bold">xₜ</text><text x="80" y="95" text-anchor="middle" stroke="none" font-size="11">input</text>
+<rect x="25" y="205" width="110" height="52" rx="9" fill="#eaf1ff" stroke="#2563eb"/><text x="80" y="227" text-anchor="middle" stroke="none" font-weight="bold">hₜ₋₁</text><text x="80" y="245" text-anchor="middle" stroke="none" font-size="11">previous state</text>
+<rect x="210" y="30" width="155" height="58" rx="9" fill="#fff7ed" stroke="#c2410c"/><text x="287" y="54" text-anchor="middle" stroke="none" font-weight="bold">Update gate</text><text x="287" y="73" text-anchor="middle" stroke="none">zₜ = σ(...)</text>
+<rect x="210" y="135" width="155" height="58" rx="9" fill="#ecfdf5" stroke="#0f766e"/><text x="287" y="159" text-anchor="middle" stroke="none" font-weight="bold">Reset gate</text><text x="287" y="178" text-anchor="middle" stroke="none">rₜ = σ(...)</text>
+<rect x="445" y="135" width="175" height="65" rx="9" fill="#f3e8ff" stroke="#7c3aed"/><text x="532" y="160" text-anchor="middle" stroke="none" font-weight="bold">Candidate state</text><text x="532" y="181" text-anchor="middle" stroke="none">h̃ₜ = tanh(...)</text>
+<rect x="685" y="80" width="185" height="105" rx="10" fill="#eaf1ff" stroke="#2563eb" stroke-width="2"/><text x="777" y="108" text-anchor="middle" stroke="none" font-weight="bold">State blend</text><text x="777" y="134" text-anchor="middle" stroke="none">zₜ ⊙ hₜ₋₁</text><text x="777" y="155" text-anchor="middle" stroke="none">+ (1−zₜ) ⊙ h̃ₜ</text>
+<g fill="none" marker-end="url(#ga)"><path d="M135 80H170V59H205M170 59V164H205M135 230H180V78H205M180 164H205M365 59H650V100H680M365 164H440M135 230H410V185H440M620 170H680"/></g>
+<path d="M777 185V265H865" fill="none" marker-end="url(#ga)"/><text x="865" y="287" text-anchor="end" stroke="none" fill="#0f766e">hₜ to next step / output</text>
+<text x="450" y="307" text-anchor="middle" stroke="none" fill="#536176" font-size="11">Schematic: gates and candidate are computed from current input and previous hidden state.</text></g></svg>
+<p class="caption">The reset gate controls previous-state contribution to the candidate; the update gate blends old and candidate states.</p>
+<h3>3.1 Update gate</h3><div class="eq">z<sub>t</sub> = σ(W<sub>z</sub>x<sub>t</sub> + U<sub>z</sub>h<sub>t−1</sub> + b<sub>z</sub>)</div>
+<p>With the convention used here, z<sub>t</sub> close to 1 retains more of the previous state; z<sub>t</sub> close to 0 gives more weight to the candidate.</p>
+<h3>3.2 Reset gate</h3><div class="eq">r<sub>t</sub> = σ(W<sub>r</sub>x<sub>t</sub> + U<sub>r</sub>h<sub>t−1</sub> + b<sub>r</sub>)</div>
+<p>The reset gate controls how much previous hidden-state information is considered when calculating candidate information.</p>
+<h3>3.3 Candidate hidden state</h3><div class="eq">h̃<sub>t</sub> = tanh(W<sub>h</sub>x<sub>t</sub> + U<sub>h</sub>(r<sub>t</sub> ⊙ h<sub>t−1</sub>) + b<sub>h</sub>)</div>
+<h3>3.4 Update hidden state</h3><div class="eq">h<sub>t</sub> = z<sub>t</sub> ⊙ h<sub>t−1</sub> + (1 − z<sub>t</sub>) ⊙ h̃<sub>t</sub></div>
+<div class="note"><b>Numerical example — one component:</b><br>h<sub>t−1</sub>=0.8, z<sub>t</sub>=0.9, h̃<sub>t</sub>=0.2<br>h<sub>t</sub>=0.9×0.8+0.1×0.2=<b>0.74</b>.</div>
+<h3>3.5 Complete GRU forward pass</h3>
+<div class="eqs"><div class="eq">z<sub>t</sub>=σ(W<sub>z</sub>x<sub>t</sub>+U<sub>z</sub>h<sub>t−1</sub>+b<sub>z</sub>)</div><div class="eq">r<sub>t</sub>=σ(W<sub>r</sub>x<sub>t</sub>+U<sub>r</sub>h<sub>t−1</sub>+b<sub>r</sub>)</div><div class="eq">h̃<sub>t</sub>=tanh(W<sub>h</sub>x<sub>t</sub>+U<sub>h</sub>(r<sub>t</sub>⊙h<sub>t−1</sub>)+b<sub>h</sub>)</div><div class="eq">h<sub>t</sub>=z<sub>t</sub>⊙h<sub>t−1</sub>+(1−z<sub>t</sub>)⊙h̃<sub>t</sub></div><div class="eq">y<sub>t</sub>=W<sub>y</sub>h<sub>t</sub>+b<sub>y</sub> &nbsp; (linear regression output)</div></div>
+<div class="note"><b>Implementation convention:</b> some libraries define the update gate with the opposite blend convention, swapping z<sub>t</sub> and 1−z<sub>t</sub>. Check the implementation's equations.</div>
+
+<h2>4. Matrix dimensions</h2><p>Example dimensions: input features D=5, hidden units H=8, output size O=1.</p>
+<div class="grid"><div class="card"><b>Input</b><h3>D = 5</h3>x<sub>t</sub> has shape 5 × 1.</div><div class="card"><b>Hidden</b><h3>H = 8</h3>h<sub>t</sub> and LSTM c<sub>t</sub> have shape 8 × 1.</div><div class="card"><b>Output</b><h3>O = 1</h3>y<sub>t</sub> has shape 1 × 1.</div></div>
+<h3>LSTM parameters</h3><p>Each of the four transformations (forget, input, candidate, output) has:</p>
+<table><tr><th>Parameter</th><th>Shape</th><th>Purpose</th></tr><tr><td>W<sub>f</sub>, W<sub>i</sub>, W<sub>c</sub>, W<sub>o</sub></td><td>8 × 5</td><td>Input-to-gate weights</td></tr><tr><td>U<sub>f</sub>, U<sub>i</sub>, U<sub>c</sub>, U<sub>o</sub></td><td>8 × 8</td><td>Hidden-to-gate weights</td></tr><tr><td>b<sub>f</sub>, b<sub>i</sub>, b<sub>c</sub>, b<sub>o</sub></td><td>8 × 1</td><td>Gate biases</td></tr><tr><td>W<sub>y</sub></td><td>1 × 8</td><td>Hidden-to-output weights</td></tr><tr><td>b<sub>y</sub></td><td>1 × 1</td><td>Output bias</td></tr></table>
+<div class="eq">f<sub>t</sub> = σ( (8×5)(5×1) + (8×8)(8×1) + (8×1) )</div><p>The result is an 8 × 1 vector.</p>
+<h3>GRU parameters</h3><table><tr><th>Parameter</th><th>Shape</th></tr><tr><td>W<sub>z</sub>, W<sub>r</sub>, W<sub>h</sub></td><td>8 × 5</td></tr><tr><td>U<sub>z</sub>, U<sub>r</sub>, U<sub>h</sub></td><td>8 × 8</td></tr><tr><td>b<sub>z</sub>, b<sub>r</sub>, b<sub>h</sub></td><td>8 × 1</td></tr><tr><td>W<sub>y</sub></td><td>1 × 8</td></tr><tr><td>b<sub>y</sub></td><td>1 × 1</td></tr></table>
+
+<h2>5. Number of trainable parameters</h2><p>For input size D, hidden size H, and output size O, count weights and biases in a simple single-layer model with one bias vector per gate and one output layer.</p>
+<h3>Ordinary RNN</h3><div class="eq">N<sub>RNN</sub> = HD + H² + H + HO + O</div><div class="eq">= 8×5 + 8² + 8 + 8×1 + 1 = <b>121</b></div>
+<h3>LSTM</h3><div class="eq">N<sub>LSTM</sub> = 4(HD + H² + H) + HO + O</div><div class="eq">= 4(8×5 + 8² + 8) + 8×1 + 1 = <b>457</b></div>
+<h3>GRU</h3><div class="eq">N<sub>GRU</sub> = 3(HD + H² + H) + HO + O</div><div class="eq">= 3(8×5 + 8² + 8) + 8×1 + 1 = <b>345</b></div>
+<table><tr><th>Network</th><th>Parameters</th></tr><tr><td>RNN</td><td>121</td></tr><tr><td>GRU</td><td>345</td></tr><tr><td>LSTM</td><td>457</td></tr></table>
+<div class="callout"><b>Important:</b> these counts assume one bias vector per gate and a separate linear output layer. Frameworks may use additional bias vectors or different parameter layouts. Parameter count does not depend on sequence length T because weights are shared across time.</div>
+
+<h2>6. Training — Backpropagation Through Time (BPTT)</h2><p>Both architectures are trained by unrolling recurrent computation across the sequence and applying the chain rule backwards through time. The gates add paths to the gradient calculation, but the training principle is the same as for an ordinary RNN.</p>
+<svg viewBox="0 0 900 225" role="img" aria-label="Forward pass and backward gradients through recurrent time">
+<defs><marker id="ba" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="none" stroke="#42536b" stroke-width="1.4"/></marker></defs><g font-family="Arial" text-anchor="middle"><g fill="#eaf1ff" stroke="#2563eb" stroke-width="2"><rect x="75" y="58" width="130" height="55" rx="9"/><rect x="285" y="58" width="130" height="55" rx="9"/><rect x="495" y="58" width="130" height="55" rx="9"/><rect x="705" y="58" width="130" height="55" rx="9"/></g><g fill="#173b80" font-weight="bold"><text x="140" y="91">Cell 1</text><text x="350" y="91">Cell 2</text><text x="560" y="91">Cell 3</text><text x="770" y="91">Cell T</text></g><g fill="none" stroke="#0f766e" stroke-width="2.5" marker-end="url(#ba)"><path d="M205 85H280M415 85H490M625 85H700"/></g><text x="450" y="29" fill="#0f766e" font-weight="bold">Forward computation</text><g fill="none" stroke="#c2410c" stroke-width="2.5" marker-end="url(#ba)"><path d="M705 153H630M495 153H420M285 153H210"/></g><text x="450" y="190" fill="#c2410c" font-weight="bold">Backward gradients (BPTT)</text><text x="450" y="214" fill="#536176" font-size="12">Gradients accumulate for shared parameters across time steps.</text></g></svg>
+<h3>6.1 Regression loss example</h3><p>For a prediction at every time step, mean squared error is:</p><div class="eq">L = (1/T) Σ<sub>t=1</sub><sup>T</sup> (y<sub>t</sub> − target<sub>t</sub>)²</div>
+<p>For scalar output:</p><div class="eq">q<sub>t</sub> = ∂L/∂y<sub>t</sub> = (2/T)(y<sub>t</sub> − target<sub>t</sub>)</div>
+<p>With y<sub>t</sub> = W<sub>y</sub>h<sub>t</sub> + b<sub>y</sub>:</p><div class="eq">∂L/∂W<sub>y</sub> = Σ<sub>t</sub> q<sub>t</sub> h<sub>t</sub><sup>T</sup></div><div class="eq">∂L/∂b<sub>y</sub> = Σ<sub>t</sub> q<sub>t</sub></div>
+<h3>6.2 Why the LSTM cell state helps</h3><p>From c<sub>t</sub> = f<sub>t</sub> ⊙ c<sub>t−1</sub> + i<sub>t</sub> ⊙ c̃<sub>t</sub>, the direct derivative with respect to the previous cell state, holding the gates fixed, is:</p><div class="eq">∂c<sub>t</sub>/∂c<sub>t−1</sub> = f<sub>t</sub></div>
+<p>Along this direct path, the gradient contribution across multiple steps contains:</p><div class="eq">∂c<sub>T</sub>/∂c<sub>t</sub> ⊃ Π<sub>k=t+1</sub><sup>T</sup> f<sub>k</sub></div>
+<p>This is a direct-path contribution, not the complete derivative; the full derivative also includes paths through gates and hidden states. If forget gates remain near 1, this path can carry gradients across many steps with less decay.</p>
+<h3>6.3 GRU gradient path</h3><p>For the update convention used in this guide:</p><div class="eq">h<sub>t</sub> = z<sub>t</sub> ⊙ h<sub>t−1</sub> + (1−z<sub>t</sub>) ⊙ h̃<sub>t</sub></div>
+<p>The direct derivative with respect to h<sub>t−1</sub>, holding gates and candidate fixed, is:</p><div class="eq">∂h<sub>t</sub>/∂h<sub>t−1</sub> ⊃ z<sub>t</sub></div>
+<p>The full derivative also includes dependence of the update gate, reset gate, and candidate on the previous hidden state.</p>
+<h3>6.4 Parameter updates</h3><div class="eq">W ← W − η(∂L/∂W) &nbsp;&nbsp; b ← b − η(∂L/∂b)</div>
+<p>η is the learning rate. Adam and other adaptive optimizers are commonly used. Gradient clipping can help control exploding gradients:</p><div class="eq">g ← g × min(1, c / ||g||)</div><p>where g is the gradient vector and c is the chosen maximum norm.</p>
+
+<h2>7. RNN vs LSTM vs GRU</h2><table><tr><th>Feature</th><th>RNN</th><th>LSTM</th><th>GRU</th></tr><tr><td>Hidden state</td><td>Yes</td><td>Yes</td><td>Yes</td></tr><tr><td>Separate cell state</td><td>No</td><td>Yes</td><td>No</td></tr><tr><td>Gates</td><td>None</td><td>Forget, input, output</td><td>Update, reset</td></tr><tr><td>Parameters in example</td><td>121</td><td>457</td><td>345</td></tr><tr><td>Relative complexity</td><td>Lowest</td><td>Highest</td><td>Middle</td></tr></table>
+<div class="grid"><div class="card"><h3>Ordinary RNN</h3><p>Useful for short sequences and simple patterns. Can struggle to learn long-range dependencies.</p></div><div class="card"><h3>LSTM</h3><p>Useful when retaining information over longer intervals matters. Has separate cell memory and three gates.</p></div><div class="card"><h3>GRU</h3><p>A simpler gated alternative to LSTM. Worth testing when fewer parameters or simpler computation is desirable.</p></div></div>
+<p>Neither LSTM nor GRU is always better. Performance depends on the dataset, sequence length, model size, and training setup.</p>
+
+<h2>8. Practical exercise</h2><p>Build three models to predict the next value in a synthetic time series:</p><div class="eq">x<sub>t</sub> = sin(t)</div><p>Provide 20 consecutive values and predict the next value:</p><div class="eq">[x₁, x₂, …, x₂₀] → target = sin(21)</div>
+<table><tr><th>Model</th><th>Input features</th><th>Hidden units</th><th>Output</th></tr><tr><td>RNN</td><td>1</td><td>8</td><td>1</td></tr><tr><td>LSTM</td><td>1</td><td>8</td><td>1</td></tr><tr><td>GRU</td><td>1</td><td>8</td><td>1</td></tr></table>
+<p>Compare training time, parameter count, prediction error, and performance as sequence length increases. Use the same train/test split and training conditions for a fair comparison.</p>
+
+<h2>9. What comes next?</h2><ol><li><b>Bidirectional RNN:</b> processes a sequence in forward and backward directions.</li><li><b>Stacked LSTM/GRU:</b> places recurrent layers on top of one another.</li><li><b>Attention:</b> learns which sequence positions are relevant to a prediction.</li><li><b>Transformer:</b> uses attention-based processing rather than recurrent hidden-state updates.</li></ol>
+<div class="callout"><b>Key takeaway:</b> LSTM preserves a separately controlled cell state using forget, input, and output gates. GRU uses update and reset gates to control a single hidden state. Both are trained through time using the chain rule.</div>
+<p class="foot">Conventions: column-vector states; one bias vector per gate; scalar linear output for regression; GRU update convention hₜ = zₜ ⊙ hₜ₋₁ + (1−zₜ) ⊙ h̃ₜ. Diagrams are explanatory schematics, not exact representations of a particular software library.</p>
+</article></main></body></html>
