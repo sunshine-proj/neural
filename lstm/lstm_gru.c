@@ -3,8 +3,13 @@
  * ===========================================
  *
  * C counterpart of lstm_gru.py: train an LSTM or a GRU to predict the next
- * value of a two-sine signal from the previous N values. Backpropagation
+ * value of a time series from the previous N values. Backpropagation
  * Through Time, gradient clipping and Adam are written out by hand.
+ *
+ * The series is read from a CSV file (default data/timeseries.csv): one
+ * observation per line in time order, with the value in the last column and
+ * an optional header line. The first part is used for training and the rest
+ * for testing (--train-ratio, default 0.9).
  *
  * Build:
  *     gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c -o lstm_gru -lm
@@ -15,6 +20,7 @@
  *     ./lstm_gru --model gru
  *     ./lstm_gru --model both --hidden-size 32 --sequence-length 50 --epochs 100
  *     ./lstm_gru --grad-check          (compare BPTT with numerical gradients)
+ *     ./lstm_gru --data other.csv --train-ratio 0.8
  *
  * LSTM, with v_t = [x_t, h_{t-1}]:
  *     f_t = sigmoid(W_f v_t + b_f)          forget gate
@@ -39,8 +45,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SERIES_LENGTH 1200
-#define TRAIN_SPLIT 900
+#define DEFAULT_DATA_FILE "data/timeseries.csv"
+#define DEFAULT_TRAIN_RATIO 0.9
+#define MAX_LINE 1024
+#define MAX_VALUES 10000000
 
 /* Order of the weight blocks inside each cell type. */
 enum { LSTM_F, LSTM_I, LSTM_G, LSTM_O, LSTM_GATES };
@@ -421,10 +429,11 @@ static void shuffle(int *values, int count)
     }
 }
 
-static void train(Network *m, const double *series, int epochs, int batch_size,
-                  double learning_rate)
+/* Targets before `split` are for training; the rest, up to `count`, test. */
+static void train(Network *m, const double *series, int split, int count,
+                  int epochs, int batch_size, double learning_rate)
 {
-    int train_count = TRAIN_SPLIT - m->seq_len;
+    int train_count = split - m->seq_len;
     int *order = xcalloc(train_count, sizeof(int));
 
     for (int i = 0; i < train_count; i++)
@@ -456,7 +465,7 @@ static void train(Network *m, const double *series, int epochs, int batch_size,
         if (epoch == 1 || epoch % 5 == 0 || epoch == epochs)
             printf("Epoch %3d/%d | train MSE: %.6f | test MSE: %.6f\n",
                    epoch, epochs, total_loss / train_count,
-                   evaluate(m, series, TRAIN_SPLIT, SERIES_LENGTH));
+                   evaluate(m, series, split, count));
     }
 
     free(order);
@@ -500,8 +509,74 @@ static void usage(const char *program)
     fprintf(stderr,
             "Usage: %s [--model lstm|gru|both]\n"
             "          [--epochs N] [--batch-size N] [--learning-rate X]\n"
-            "          [--hidden-size N] [--sequence-length N] [--grad-check]\n",
+            "          [--hidden-size N] [--sequence-length N] [--grad-check]\n"
+            "          [--data FILE.csv] [--train-ratio X]\n",
             program);
+}
+
+/*
+ * Read the last column of every line of a CSV file. The first line may be a
+ * header; blank lines are skipped. Exits on anything else that is not a
+ * finite number. The caller frees the returned array.
+ */
+static double *load_series(const char *path, int *count)
+{
+    FILE *file = fopen(path, "r");
+    if (!file) {
+        perror(path);
+        exit(EXIT_FAILURE);
+    }
+
+    char line[MAX_LINE];
+    double *values = NULL;
+    int used = 0, capacity = 0, line_number = 0;
+
+    while (fgets(line, sizeof(line), file)) {
+        line_number++;
+
+        if (!strchr(line, '\n') && !feof(file)) {
+            fprintf(stderr, "%s:%d: line too long\n", path, line_number);
+            exit(EXIT_FAILURE);
+        }
+        if (line[strspn(line, " \t\r\n")] == '\0')
+            continue;
+
+        const char *comma = strrchr(line, ',');
+        const char *field = comma ? comma + 1 : line;
+        char *end;
+        double value = strtod(field, &end);
+
+        if (end == field || end[strspn(end, " \t\r\n")] != '\0'
+            || !isfinite(value)) {
+            if (line_number == 1)
+                continue;                /* header */
+            fprintf(stderr, "%s:%d: not a number\n", path, line_number);
+            exit(EXIT_FAILURE);
+        }
+
+        if (used == MAX_VALUES) {
+            fprintf(stderr, "%s: more than %d values\n", path, MAX_VALUES);
+            exit(EXIT_FAILURE);
+        }
+        if (used == capacity) {
+            capacity = capacity ? 2 * capacity : 1024;
+            values = realloc(values, capacity * sizeof(double));
+            if (!values) {
+                fprintf(stderr, "Out of memory\n");
+                exit(EXIT_FAILURE);
+            }
+        }
+        values[used++] = value;
+    }
+
+    if (ferror(file)) {
+        fprintf(stderr, "%s: read error\n", path);
+        exit(EXIT_FAILURE);
+    }
+    fclose(file);
+
+    *count = used;
+    return values;
 }
 
 /* Parse a number in [min, max], or exit with a usage message. */
@@ -525,6 +600,8 @@ int main(int argc, char **argv)
     int check_only = 0;
     int run_lstm = 1, run_gru = 1;
     double learning_rate = 0.001;
+    double train_ratio = DEFAULT_TRAIN_RATIO;
+    const char *data_file = DEFAULT_DATA_FILE;
 
     for (int a = 1; a < argc; a++) {
         const char *name = argv[a];
@@ -552,23 +629,39 @@ int main(int argc, char **argv)
         else if (strcmp(name, "--epochs") == 0)
             epochs = (int)parse_number(argv[0], value, 1, 1000000);
         else if (strcmp(name, "--batch-size") == 0)
-            batch_size = (int)parse_number(argv[0], value, 1, SERIES_LENGTH);
+            batch_size = (int)parse_number(argv[0], value, 1, MAX_VALUES);
+        else if (strcmp(name, "--data") == 0)
+            data_file = value;
+        else if (strcmp(name, "--train-ratio") == 0)
+            train_ratio = parse_number(argv[0], value, 0.01, 0.99);
         else if (strcmp(name, "--learning-rate") == 0)
             learning_rate = parse_number(argv[0], value, 1e-12, 10.0);
         else if (strcmp(name, "--hidden-size") == 0)
             hidden = (int)parse_number(argv[0], value, 1, 1024);
         else if (strcmp(name, "--sequence-length") == 0)
-            seq_len = (int)parse_number(argv[0], value, 1, TRAIN_SPLIT - 1);
+            seq_len = (int)parse_number(argv[0], value, 1, MAX_VALUES);
         else {
             usage(argv[0]);
             return EXIT_FAILURE;
         }
     }
 
-    /* Same signal as create_datasets() in lstm_gru.py. */
-    double series[SERIES_LENGTH];
-    for (int t = 0; t < SERIES_LENGTH; t++)
-        series[t] = sin(0.035 * t) + 0.25 * sin(0.11 * t + 0.5);
+    int count;
+    double *series = load_series(data_file, &count);
+
+    /* The small offset stops 0.9 * 10000 rounding down to 8999. */
+    int split = (int)(count * train_ratio + 1e-9);
+
+    if (split <= seq_len || split >= count) {
+        fprintf(stderr,
+                "%s: %d values is too few for sequence length %d and "
+                "train ratio %g\n", data_file, count, seq_len, train_ratio);
+        free(series);
+        return EXIT_FAILURE;
+    }
+
+    printf("Data: %s | %d values | %d training, %d test\n",
+           data_file, count, split, count - split);
 
     int status = EXIT_SUCCESS;
     for (int type = MODEL_LSTM; type <= MODEL_GRU; type++) {
@@ -591,10 +684,11 @@ int main(int argc, char **argv)
         } else {
             printf("\nTraining %s on cpu\n", label);
             printf("Trainable parameters: %d\n", model.param_count);
-            train(&model, series, epochs, batch_size, learning_rate);
+            train(&model, series, split, count, epochs, batch_size,
+                  learning_rate);
 
             printf("\nExample predictions:\n");
-            for (int t = TRAIN_SPLIT; t < TRAIN_SPLIT + 5; t++)
+            for (int t = split; t < split + 5 && t < count; t++)
                 printf("  target = % .4f | prediction = % .4f\n",
                        series[t], network_forward(&model, series + t - seq_len));
         }
@@ -602,5 +696,6 @@ int main(int argc, char **argv)
         network_free(&model);
     }
 
+    free(series);
     return status;
 }
