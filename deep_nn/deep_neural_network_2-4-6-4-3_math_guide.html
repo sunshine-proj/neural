@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep Neural Network Mathematics — 2–4–6–4–3</title>
+<style>
+:root{--bg:#f5f7fb;--card:#fff;--ink:#172033;--muted:#536178;--line:#dce3ee;--accent:#3157a4;--soft:#eaf0fc;--green:#e8f5ee}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+main{max-width:1050px;margin:auto;padding:32px 22px 60px}
+header{padding:28px 30px;background:linear-gradient(135deg,#172b50,#3157a4);color:white;border-radius:18px;margin-bottom:24px}
+header h1{margin:0 0 8px;font-size:clamp(1.7rem,4vw,2.5rem)}
+header p{margin:0;color:#e1e9fa}
+section{background:var(--card);padding:24px 28px;margin:18px 0;border:1px solid var(--line);border-radius:15px;box-shadow:0 4px 18px #1b31500a}
+h2{margin:0 0 14px;font-size:1.45rem;color:#203d75}
+h3{margin:22px 0 8px;color:#294879}
+p{margin:9px 0}
+.math{font-family:"Cambria Math",Cambria,"Times New Roman",serif;font-size:1.13rem;line-height:1.9;overflow-wrap:anywhere;margin:12px 0;padding:10px 14px;background:#f7f9fd;border-left:3px solid var(--accent);border-radius:7px}
+.small{color:var(--muted);font-size:.94rem}
+.diagram-wrap{overflow-x:auto;padding:8px 0}
+svg{display:block;min-width:720px;width:100%;height:auto}
+table{border-collapse:collapse;width:100%;margin:12px 0}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{background:var(--soft)}
+code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+pre{background:#111d33;color:#edf3ff;padding:18px;border-radius:10px;overflow-x:auto;line-height:1.6}
+.note{background:var(--green);padding:13px 16px;border-radius:9px}
+.pill{display:inline-block;background:#eaf0fc;color:#244785;border-radius:20px;padding:3px 10px;font-size:.88rem;margin-right:5px}
+@media print{body{background:white}main{max-width:none;padding:0}section{break-inside:avoid;box-shadow:none}header{background:#eaf0fc;color:#172033}header p{color:#34445f}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Deep Neural Network: Mathematical Guide</h1>
+  <p>Fully connected network with architecture <strong>2 → 4 → 6 → 4 → 3</strong></p>
+  <p><span class="pill">2 inputs</span><span class="pill">3 hidden layers</span><span class="pill">3 outputs</span></p>
+</header>
+
+<section>
+<h2>1. Architecture</h2>
+<p>This example has two input features, three fully connected hidden layers containing 4, 6 and 4 neurons, and an output layer containing <strong>3 neurons</strong>. Every neuron in a layer receives all activations from the preceding layer.</p>
+<div class="diagram-wrap">
+<svg viewBox="0 0 900 430" role="img" aria-label="Fully connected neural network diagram with 2 inputs, hidden layers of 4, 6 and 4 neurons, and 3 outputs">
+<defs><marker id="arr" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#8b9ab2" stroke-width="1.2"/></marker></defs>
+<g stroke="#aab6c8" stroke-width="1.15" opacity=".72">
+<!-- connections layer 1 to 2 -->
+<path d="M90 170 L260 90 M90 170 L260 165 M90 170 L260 240 M90 170 L260 315 M90 260 L260 90 M90 260 L260 165 M90 260 L260 240 M90 260 L260 315"/>
+<!-- 4 to 6 -->
+<path d="M260 90 L440 65 M260 90 L440 125 M260 90 L440 185 M260 90 L440 245 M260 90 L440 305 M260 90 L440 365
+M260 165 L440 65 M260 165 L440 125 M260 165 L440 185 M260 165 L440 245 M260 165 L440 305 M260 165 L440 365
+M260 240 L440 65 M260 240 L440 125 M260 240 L440 185 M260 240 L440 245 M260 240 L440 305 M260 240 L440 365
+M260 315 L440 65 M260 315 L440 125 M260 315 L440 185 M260 315 L440 245 M260 315 L440 305 M260 315 L440 365"/>
+<!-- 6 to 4 -->
+<path d="M440 65 L620 110 M440 65 L620 180 M440 65 L620 250 M440 65 L620 320
+M440 125 L620 110 M440 125 L620 180 M440 125 L620 250 M440 125 L620 320
+M440 185 L620 110 M440 185 L620 180 M440 185 L620 250 M440 185 L620 320
+M440 245 L620 110 M440 245 L620 180 M440 245 L620 250 M440 245 L620 320
+M440 305 L620 110 M440 305 L620 180 M440 305 L620 250 M440 305 L620 320
+M440 365 L620 110 M440 365 L620 180 M440 365 L620 250 M440 365 L620 320"/>
+<!-- 4 to 3 -->
+<path d="M620 110 L800 150 M620 110 L800 215 M620 110 L800 280
+M620 180 L800 150 M620 180 L800 215 M620 180 L800 280
+M620 250 L800 150 M620 250 L800 215 M620 250 L800 280
+M620 320 L800 150 M620 320 L800 215 M620 320 L800 280"/>
+</g>
+<g fill="#eaf0fc" stroke="#3157a4" stroke-width="2">
+<circle cx="90" cy="170" r="17"/><circle cx="90" cy="260" r="17"/>
+<circle cx="260" cy="90" r="17"/><circle cx="260" cy="165" r="17"/><circle cx="260" cy="240" r="17"/><circle cx="260" cy="315" r="17"/>
+<circle cx="440" cy="65" r="17"/><circle cx="440" cy="125" r="17"/><circle cx="440" cy="185" r="17"/><circle cx="440" cy="245" r="17"/><circle cx="440" cy="305" r="17"/><circle cx="440" cy="365" r="17"/>
+<circle cx="620" cy="110" r="17"/><circle cx="620" cy="180" r="17"/><circle cx="620" cy="250" r="17"/><circle cx="620" cy="320" r="17"/>
+</g>
+<g fill="#e8f5ee" stroke="#28734a" stroke-width="2"><circle cx="800" cy="150" r="18"/><circle cx="800" cy="215" r="18"/><circle cx="800" cy="280" r="18"/></g>
+<g font-size="12" text-anchor="middle" dominant-baseline="middle" fill="#172033">
+<text x="90" y="170">x₁</text><text x="90" y="260">x₂</text>
+<text x="260" y="90">1</text><text x="260" y="165">2</text><text x="260" y="240">3</text><text x="260" y="315">4</text>
+<text x="440" y="65">1</text><text x="440" y="125">2</text><text x="440" y="185">3</text><text x="440" y="245">4</text><text x="440" y="305">5</text><text x="440" y="365">6</text>
+<text x="620" y="110">1</text><text x="620" y="180">2</text><text x="620" y="250">3</text><text x="620" y="320">4</text>
+<text x="800" y="150">y₁</text><text x="800" y="215">y₂</text><text x="800" y="280">y₃</text>
+</g>
+<g font-size="15" font-weight="600" text-anchor="middle" fill="#203d75">
+<text x="90" y="405">Input</text><text x="260" y="405">Hidden 1 (4)</text><text x="440" y="405">Hidden 2 (6)</text><text x="620" y="405">Hidden 3 (4)</text><text x="800" y="405">Output (3)</text>
+</g>
+</svg>
+</div>
+<p class="small">Connections are drawn to illustrate full connectivity. Each line represents a trainable weight; each neuron also has its own bias.</p>
+</section>
+
+<section>
+<h2>2. General layer equations</h2>
+<p>Let <em>A</em><sub>0</sub> be the input vector. For each layer <em>l</em>, calculate the weighted sum and then apply an activation function:</p>
+<div class="math">Z<sub>l</sub> = W<sub>l</sub>A<sub>l−1</sub> + B<sub>l</sub></div>
+<div class="math">A<sub>l</sub> = f<sub>l</sub>(Z<sub>l</sub>)</div>
+<table><tr><th>Symbol</th><th>Meaning</th></tr>
+<tr><td>A<sub>l−1</sub></td><td>Activations from the preceding layer</td></tr>
+<tr><td>W<sub>l</sub></td><td>Trainable weight matrix for layer l</td></tr>
+<tr><td>B<sub>l</sub></td><td>Trainable bias column vector</td></tr>
+<tr><td>Z<sub>l</sub></td><td>Weighted sums before activation</td></tr>
+<tr><td>f<sub>l</sub></td><td>Activation function, applied element by element</td></tr>
+<tr><td>A<sub>l</sub></td><td>Output activations of layer l</td></tr></table>
+<p>The input is:</p><div class="math">A<sub>0</sub> = X = [ x<sub>1</sub>, x<sub>2</sub> ]<sup>T</sup> ∈ ℝ<sup>2×1</sup></div>
+</section>
+
+<section>
+<h2>3. Forward propagation for each layer</h2>
+<h3>Layer 1 — 4 neurons</h3>
+<div class="math">W<sub>1</sub> ∈ ℝ<sup>4×2</sup>, &nbsp; B<sub>1</sub> ∈ ℝ<sup>4×1</sup></div>
+<div class="math">Z<sub>1</sub> = W<sub>1</sub>X + B<sub>1</sub>, &nbsp; A<sub>1</sub> = f<sub>1</sub>(Z<sub>1</sub>) ∈ ℝ<sup>4×1</sup></div>
+<h3>Layer 2 — 6 neurons</h3>
+<div class="math">W<sub>2</sub> ∈ ℝ<sup>6×4</sup>, &nbsp; B<sub>2</sub> ∈ ℝ<sup>6×1</sup></div>
+<div class="math">Z<sub>2</sub> = W<sub>2</sub>A<sub>1</sub> + B<sub>2</sub>, &nbsp; A<sub>2</sub> = f<sub>2</sub>(Z<sub>2</sub>) ∈ ℝ<sup>6×1</sup></div>
+<h3>Layer 3 — 4 neurons</h3>
+<div class="math">W<sub>3</sub> ∈ ℝ<sup>4×6</sup>, &nbsp; B<sub>3</sub> ∈ ℝ<sup>4×1</sup></div>
+<div class="math">Z<sub>3</sub> = W<sub>3</sub>A<sub>2</sub> + B<sub>3</sub>, &nbsp; A<sub>3</sub> = f<sub>3</sub>(Z<sub>3</sub>) ∈ ℝ<sup>4×1</sup></div>
+<h3>Output layer — 3 neurons</h3>
+<div class="math">W<sub>4</sub> ∈ ℝ<sup>3×4</sup>, &nbsp; B<sub>4</sub> ∈ ℝ<sup>3×1</sup></div>
+<div class="math">Z<sub>4</sub> = W<sub>4</sub>A<sub>3</sub> + B<sub>4</sub>, &nbsp; <strong>Y = f<sub>out</sub>(Z<sub>4</sub>) ∈ ℝ<sup>3×1</sup></strong></div>
+<p>The output vector contains three predictions: Y = [y<sub>1</sub>, y<sub>2</sub>, y<sub>3</sub>]<sup>T</sup>.</p>
+</section>
+
+<section>
+<h2>4. Complete forward propagation</h2>
+<div class="math">
+Y = f<sub>out</sub>( W<sub>4</sub> f<sub>3</sub>( W<sub>3</sub> f<sub>2</sub>( W<sub>2</sub> f<sub>1</sub>(W<sub>1</sub>X+B<sub>1</sub>)+B<sub>2</sub>)+B<sub>3</sub>)+B<sub>4</sub> )
+</div>
+<p>This nested expression is simply the four layer calculations written as one formula. In actual code, each intermediate activation is normally calculated and stored separately.</p>
+</section>
+
+<section>
+<h2>5. Loss function for three outputs</h2>
+<p>The correct loss depends on what the three outputs represent.</p>
+<h3>Option A — Three independent binary predictions</h3>
+<p>Use a sigmoid activation independently for each output and binary cross-entropy:</p>
+<div class="math">y<sub>i</sub> = σ(z<sub>i</sub>) = 1 / (1 + e<sup>−zᵢ</sup>)</div>
+<div class="math">L = − Σ<sub>i=1</sub><sup>3</sup> [ t<sub>i</sub> ln(y<sub>i</sub>) + (1−t<sub>i</sub>) ln(1−y<sub>i</sub>) ]</div>
+<p>For example, the outputs could independently indicate whether an image contains a cat, a dog and a car.</p>
+<h3>Option B — One of three mutually exclusive classes</h3>
+<p>Use softmax so the three output probabilities sum to one:</p>
+<div class="math">y<sub>i</sub> = e<sup>zᵢ</sup> / ( e<sup>z₁</sup> + e<sup>z₂</sup> + e<sup>z₃</sup> )</div>
+<div class="math">L = − Σ<sub>i=1</sub><sup>3</sup> t<sub>i</sub> ln(y<sub>i</sub>)</div>
+<p class="note">For either sigmoid + binary cross-entropy or softmax + categorical cross-entropy, the output-layer gradient with respect to Z<sub>4</sub> is δ<sub>4</sub> = Y − T, when the loss is summed across the three outputs.</p>
+</section>
+
+<section>
+<h2>6. Backpropagation</h2>
+<p>Backpropagation applies the chain rule to calculate gradients, starting at the output and moving backwards through the network. For the combined output activation/loss choices described above:</p>
+<h3>Output layer (layer 4)</h3>
+<div class="math">δ<sub>4</sub> = Y − T</div>
+<div class="math">∂L/∂W<sub>4</sub> = δ<sub>4</sub>A<sub>3</sub><sup>T</sup>, &nbsp; ∂L/∂B<sub>4</sub> = δ<sub>4</sub></div>
+<h3>Hidden layer 3</h3>
+<div class="math">δ<sub>3</sub> = (W<sub>4</sub><sup>T</sup>δ<sub>4</sub>) ⊙ f′<sub>3</sub>(Z<sub>3</sub>)</div>
+<div class="math">∂L/∂W<sub>3</sub> = δ<sub>3</sub>A<sub>2</sub><sup>T</sup>, &nbsp; ∂L/∂B<sub>3</sub> = δ<sub>3</sub></div>
+<h3>Hidden layer 2</h3>
+<div class="math">δ<sub>2</sub> = (W<sub>3</sub><sup>T</sup>δ<sub>3</sub>) ⊙ f′<sub>2</sub>(Z<sub>2</sub>)</div>
+<div class="math">∂L/∂W<sub>2</sub> = δ<sub>2</sub>A<sub>1</sub><sup>T</sup>, &nbsp; ∂L/∂B<sub>2</sub> = δ<sub>2</sub></div>
+<h3>Hidden layer 1</h3>
+<div class="math">δ<sub>1</sub> = (W<sub>2</sub><sup>T</sup>δ<sub>2</sub>) ⊙ f′<sub>1</sub>(Z<sub>1</sub>)</div>
+<div class="math">∂L/∂W<sub>1</sub> = δ<sub>1</sub>X<sup>T</sup>, &nbsp; ∂L/∂B<sub>1</sub> = δ<sub>1</sub></div>
+<p><strong>Notation:</strong> ⊙ is element-wise multiplication; f′ is the derivative of the activation function. The transposed activation vector makes each weight-gradient matrix have the same dimensions as its corresponding weight matrix.</p>
+</section>
+
+<section>
+<h2>7. Gradient descent updates</h2>
+<p>After computing all gradients, update every weight matrix and bias vector:</p>
+<div class="math">W<sub>l</sub> ← W<sub>l</sub> − η (∂L/∂W<sub>l</sub>)</div>
+<div class="math">B<sub>l</sub> ← B<sub>l</sub> − η (∂L/∂B<sub>l</sub>)</div>
+<p>Here η is the learning rate. For example, if a weight is 0.8, its gradient is 0.25 and η = 0.1:</p>
+<div class="math">w<sup>new</sup> = 0.8 − 0.1 × 0.25 = 0.775</div>
+</section>
+
+<section>
+<h2>8. Matrix dimensions and parameter count</h2>
+<table>
+<tr><th>Parameter</th><th>Dimensions</th><th>Number of values</th></tr>
+<tr><td>W<sub>1</sub>, B<sub>1</sub></td><td>4×2, 4×1</td><td>8 + 4 = 12</td></tr>
+<tr><td>W<sub>2</sub>, B<sub>2</sub></td><td>6×4, 6×1</td><td>24 + 6 = 30</td></tr>
+<tr><td>W<sub>3</sub>, B<sub>3</sub></td><td>4×6, 4×1</td><td>24 + 4 = 28</td></tr>
+<tr><td>W<sub>4</sub>, B<sub>4</sub></td><td>3×4, 3×1</td><td>12 + 3 = 15</td></tr>
+<tr><th colspan="2">Total trainable parameters</th><th>85</th></tr>
+</table>
+<p>There are 68 weights and 17 biases, for a total of <strong>85 trainable parameters</strong>.</p>
+</section>
+
+<section>
+<h2>9. Training algorithm</h2>
+<pre>Initialize W1, W2, W3, W4 and B1, B2, B3, B4
+
+For each training epoch:
+    For each mini-batch (X, T):
+
+        # Forward propagation
+        A0 = X
+        Z1 = W1 @ A0 + B1
+        A1 = activation1(Z1)
+        Z2 = W2 @ A1 + B2
+        A2 = activation2(Z2)
+        Z3 = W3 @ A2 + B3
+        A3 = activation3(Z3)
+        Z4 = W4 @ A3 + B4
+        Y  = output_activation(Z4)
+
+        # Loss
+        L = loss(Y, T)
+
+        # Backpropagation
+        delta4 = output_error(Y, T)
+        delta3 = (W4.T @ delta4) * activation3_derivative(Z3)
+        delta2 = (W3.T @ delta3) * activation2_derivative(Z2)
+        delta1 = (W2.T @ delta2) * activation1_derivative(Z1)
+
+        # Gradients and parameter updates
+        Compute dW1, dW2, dW3, dW4
+        Compute dB1, dB2, dB3, dB4
+        Update all weights and biases using the optimizer</pre>
+<p class="small">The pseudocode uses @ for matrix multiplication and * for element-wise multiplication. In a mini-batch implementation, the matrix shapes include a batch dimension and gradients are usually averaged across the batch.</p>
+</section>
+
+<section>
+<h2>10. Challenges in deep networks</h2>
+<h3>Vanishing gradients</h3>
+<p>Repeated multiplication by small derivatives can make gradients shrink as they travel towards earlier layers. Those layers then learn very slowly.</p>
+<div class="math">0.5 × 0.5 × 0.5 × 0.5 = 0.0625</div>
+<h3>Exploding gradients</h3>
+<p>Repeated multiplication by large factors can make gradients grow excessively, leading to unstable updates.</p>
+<div class="math">2 × 2 × 2 × 2 = 16</div>
+<h3>Initialization and activation functions</h3>
+<table><tr><th>Technique</th><th>Typical use</th></tr>
+<tr><td>Xavier / Glorot initialization</td><td>Often used with tanh; designed to preserve signal variance across layers.</td></tr>
+<tr><td>He initialization</td><td>Often used with ReLU-family activations.</td></tr>
+<tr><td>ReLU</td><td>Common hidden-layer activation: f(z) = max(0,z).</td></tr>
+<tr><td>Gradient clipping</td><td>Can limit excessively large gradients.</td></tr>
+<tr><td>Normalization / residual connections</td><td>Useful techniques in deeper architectures.</td></tr></table>
+<div class="math">He initialization: &nbsp; W<sub>ij</sub> ∼ 𝒩(0, 2/n<sub>in</sub>)</div>
+<p>Here n<sub>in</sub> is the number of inputs to each neuron. The expression gives the variance of the initial weights.</p>
+</section>
+
+<section>
+<h2>11. Key takeaways</h2>
+<ul>
+<li>The network maps two input values to three output values through three hidden layers.</li>
+<li>Each layer uses the same basic operation: matrix multiplication, bias addition and activation.</li>
+<li>Backpropagation applies the chain rule from the output layer back to the first hidden layer.</li>
+<li>The three output neurons can represent independent binary predictions (sigmoid) or one of three exclusive classes (softmax).</li>
+<li>This architecture has 85 trainable parameters.</li>
+</ul>
+<p class="note"><strong>Recommended exercise:</strong> Implement this 2–4–6–4–3 network using NumPy only. Verify the forward pass first, then implement the gradients and compare them against finite-difference numerical gradients.</p>
+</section>
+</main>
+</body>
+</html>

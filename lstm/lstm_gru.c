@@ -7,14 +7,14 @@
  * Through Time, gradient clipping and Adam are written out by hand.
  *
  * Build:
- *     gcc -std=c99 -O2 -Wall -Wextra lstm.c -o lstm -lm
+ *     gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c -o lstm_gru -lm
  *
  * Run:
- *     ./lstm                       (trains both, one after the other)
- *     ./lstm --model lstm
- *     ./lstm --model gru
- *     ./lstm --model both --hidden-size 32 --sequence-length 50 --epochs 100
- *     ./lstm --grad-check          (compare BPTT with numerical gradients)
+ *     ./lstm_gru                  (trains both, one after the other)
+ *     ./lstm_gru --model lstm
+ *     ./lstm_gru --model gru
+ *     ./lstm_gru --model both --hidden-size 32 --sequence-length 50 --epochs 100
+ *     ./lstm_gru --grad-check          (compare BPTT with numerical gradients)
  *
  * LSTM, with v_t = [x_t, h_{t-1}]:
  *     f_t = sigmoid(W_f v_t + b_f)          forget gate
