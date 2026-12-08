@@ -226,6 +226,11 @@ The perceptron, 2-2-1, multilayer and deep networks read them with `--logic`.
 Do not pass them to `--data`, which expects a time series. You can write your
 own table in the same format, with every field 0 or 1.
 
+`data/and_test.csv`, `data/or_test.csv` and `data/xor_test.csv` each hold 100
+test samples with fractional inputs from 0 to 1. The target is the gate applied
+to the inputs after rounding at 0.5 (0.5 and above counts as 1). No program
+reads them yet: `--logic` accepts only 0 and 1 and trains on what it reads.
+
 ## Contributing
 
 Coding rules, including those for AI coding agents, are in
