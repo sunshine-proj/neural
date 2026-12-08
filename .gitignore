@@ -1,0 +1,15 @@
+# C binaries, built inside each network's folder
+/single_perceptron/perceptron
+/dual_perceptron/xor_2_2_1
+/multilayer/mlp
+/deep_nn/dnn
+/rnn/rnn_numpy
+/lstm/lstm_gru
+/convolutional_nn/cnn_classifier
+
+# Python caches
+__pycache__/
+
+# Saved CNN models
+cnn_model.bin
+cnn_model.pth

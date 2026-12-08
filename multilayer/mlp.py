@@ -1,5 +1,33 @@
+"""
+Multilayer perceptron implemented with NumPy.
+
+An N-4-3-1 network trained with gradient descent and a mean squared error
+loss. Without --data it learns XOR. With --data it classifies a time series:
+from the last N changes of the series (N = --window) it predicts whether the
+next value will rise. See common/timeseries.py for the file format.
+
+Run:
+    python mlp.py
+    python mlp.py --activation tanh --seed 7
+    python mlp.py --data ../data/timeseries.csv --window 10 --epochs 30
+"""
+
+import argparse
+import sys
+from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from common.cli import positive_int  # noqa: E402
+from common.timeseries import load_change_windows  # noqa: E402
+
+DEFAULT_WINDOW = 10
+MAX_WINDOW = 64
+DEFAULT_SERIES_EPOCHS = 30
+DEFAULT_TRAIN_RATIO = 0.9
+SERIES_BATCH_SIZE = 32
 
 
 class MLP:
@@ -10,6 +38,16 @@ class MLP:
         learning_rate=0.1,
         activation="relu"
     ):
+        """
+        Create the network with random weights.
+
+        Purpose: set up a network of any layer sizes.
+
+        Args:
+            layers: neurons per layer, input first
+            learning_rate: gradient descent step size
+            activation: 'relu', 'sigmoid' or 'tanh' for hidden layers
+        """
 
         self.layers = layers
         self.learning_rate = learning_rate
@@ -41,6 +79,17 @@ class MLP:
     # ------------------------------------------------
 
     def activate(self, z):
+        """
+        Apply the hidden-layer activation.
+
+        Purpose: add the non-linearity between layers.
+
+        Args:
+            z: weighted sums
+
+        Returns:
+            Activations with the shape of z.
+        """
 
         if self.activation == "relu":
             return np.maximum(0, z)
@@ -54,6 +103,17 @@ class MLP:
         return z
 
     def activate_derivative(self, z):
+        """
+        Derivative of the hidden-layer activation.
+
+        Purpose: carry the error backwards through hidden layers.
+
+        Args:
+            z: weighted sums
+
+        Returns:
+            Slopes with the shape of z.
+        """
 
         if self.activation == "relu":
             return (z > 0).astype(float)
@@ -72,6 +132,17 @@ class MLP:
     # ------------------------------------------------
 
     def forward(self, X):
+        """
+        Forward propagation.
+
+        Purpose: compute outputs and remember values for backward.
+
+        Args:
+            X: inputs, shape (samples, features)
+
+        Returns:
+            Output probabilities, shape (samples, outputs).
+        """
 
         self.activations = [X]
         self.z_values = []
@@ -100,6 +171,18 @@ class MLP:
     # ------------------------------------------------
 
     def loss(self, y_true, y_pred):
+        """
+        Mean squared error.
+
+        Purpose: measure prediction quality.
+
+        Args:
+            y_true: expected outputs
+            y_pred: network outputs
+
+        Returns:
+            The scalar loss.
+        """
 
         return np.mean((y_true - y_pred) ** 2)
 
@@ -108,6 +191,14 @@ class MLP:
     # ------------------------------------------------
 
     def backward(self, y):
+        """
+        Backpropagation and gradient descent update.
+
+        Purpose: learn from the latest forward pass.
+
+        Args:
+            y: expected outputs, shape (samples, outputs)
+        """
 
         m = y.shape[0]
 
@@ -162,20 +253,51 @@ class MLP:
     # Training
     # ------------------------------------------------
 
-    def train(self, X, y, epochs=10000):
+    def train(self, X, y, epochs=10000, batch_size=None,
+              report_every=1000):
+        """
+        Train the network and print progress.
+
+        Purpose: fit the network to a dataset.
+
+        Args:
+            X: inputs, shape (samples, features)
+            y: targets, shape (samples, outputs)
+            epochs: passes over the data
+            batch_size: samples per update, or None for the full batch
+            report_every: print the loss every this many epochs
+        """
 
         for epoch in range(epochs):
 
-            # Forward propagation
-            prediction = self.forward(X)
+            # Full batch keeps the sample order; mini-batches are shuffled.
+            if batch_size is None:
+                batches = [slice(None)]
+            else:
+                order = np.random.permutation(len(X))
+                batches = [
+                    order[start:start + batch_size]
+                    for start in range(0, len(X), batch_size)
+                ]
 
-            # Calculate error
-            error = self.loss(y, prediction)
+            total_error = 0.0
 
-            # Backpropagation
-            self.backward(y)
+            for batch in batches:
 
-            if epoch % 1000 == 0:
+                # Forward propagation
+                prediction = self.forward(X[batch])
+
+                # Calculate error
+                total_error += (
+                    self.loss(y[batch], prediction) * len(prediction)
+                )
+
+                # Backpropagation
+                self.backward(y[batch])
+
+            error = total_error / len(X)
+
+            if epoch % report_every == 0:
 
                 print(
                     f"Epoch: {epoch:5d} | "
@@ -187,6 +309,17 @@ class MLP:
     # ------------------------------------------------
 
     def predict(self, X):
+        """
+        Compute outputs for new inputs.
+
+        Purpose: use the trained network.
+
+        Args:
+            X: inputs, shape (samples, features)
+
+        Returns:
+            Output probabilities.
+        """
 
         return self.forward(X)
 
@@ -195,7 +328,15 @@ class MLP:
 # XOR EXAMPLE
 # ====================================================
 
-if __name__ == "__main__":
+def run_xor(activation):
+    """
+    Train on XOR and print the predictions.
+
+    Purpose: default demonstration.
+
+    Args:
+        activation: hidden-layer activation name
+    """
 
     # Input dataset
     X = np.array([
@@ -223,7 +364,7 @@ if __name__ == "__main__":
     nn = MLP(
         layers=[2, 4, 3, 1],
         learning_rate=0.1,
-        activation="relu"
+        activation=activation
     )
 
     # Train network
@@ -250,3 +391,114 @@ if __name__ == "__main__":
     print("\nClassification:")
 
     print((predictions >= 0.5).astype(int))
+
+
+# ====================================================
+# TIME-SERIES CLASSIFICATION
+# ====================================================
+
+def run_series(args):
+    """
+    Classify the next movement of a time series.
+
+    Purpose: the --data mode: train, then report test accuracy against always
+    guessing the most common training class.
+
+    Args:
+        args: parsed command-line options
+    """
+
+    inputs, next_changes, train_count = load_change_windows(
+        args.data, args.window, args.train_ratio
+    )
+    targets = (next_changes > 0).astype(float).reshape(-1, 1)
+    print(
+        f"Data: {args.data} | {train_count} training, "
+        f"{len(inputs) - train_count} test samples"
+    )
+
+    nn = MLP(
+        layers=[args.window, 4, 3, 1],
+        learning_rate=0.1,
+        activation=args.activation
+    )
+    nn.train(
+        inputs[:train_count],
+        targets[:train_count],
+        epochs=args.epochs,
+        batch_size=SERIES_BATCH_SIZE,
+        report_every=5
+    )
+
+    actual = targets[train_count:] > 0.5
+    predicted = nn.predict(inputs[train_count:]) >= 0.5
+    common = targets[:train_count].mean() >= 0.5
+
+    print(
+        f"\nTest accuracy (rise / no rise): "
+        f"{np.mean(predicted == actual):.2%} "
+        f"(always '{'rise' if common else 'no rise'}': "
+        f"{np.mean(actual == common):.2%})"
+    )
+
+
+def parse_arguments():
+    """
+    Read the command-line options.
+
+    Purpose: validate them and fill in defaults.
+
+    Returns:
+        The parsed options.
+    """
+
+    parser = argparse.ArgumentParser(
+        description="Multilayer perceptron: XOR or time-series classifier."
+    )
+    parser.add_argument(
+        "--activation", choices=["relu", "sigmoid", "tanh"], default="relu"
+    )
+    parser.add_argument(
+        "--seed", type=int,
+        help="random seed (default: random for XOR, 42 with --data)"
+    )
+    parser.add_argument("--data", type=Path, help="CSV time series")
+    parser.add_argument("--window", type=positive_int)
+    parser.add_argument("--epochs", type=positive_int)
+    parser.add_argument("--train-ratio", type=float)
+    args = parser.parse_args()
+
+    series_options = (args.window, args.epochs, args.train_ratio)
+    if not args.data and any(value is not None for value in series_options):
+        parser.error("--window, --epochs and --train-ratio need --data")
+
+    args.window = args.window or DEFAULT_WINDOW
+    args.epochs = args.epochs or DEFAULT_SERIES_EPOCHS
+    if args.train_ratio is None:
+        args.train_ratio = DEFAULT_TRAIN_RATIO
+    if args.window > MAX_WINDOW:
+        parser.error(f"--window must be at most {MAX_WINDOW}")
+    return args
+
+
+def main():
+    """
+    Run the XOR or the time-series task.
+
+    Purpose: program entry point.
+    """
+
+    args = parse_arguments()
+    seed = args.seed
+    if seed is None and args.data:
+        seed = 42
+    np.random.seed(seed)
+
+    if args.data:
+        run_series(args)
+    else:
+        run_xor(args.activation)
+
+
+if __name__ == "__main__":
+    main()

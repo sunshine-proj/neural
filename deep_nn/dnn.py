@@ -1,9 +1,57 @@
+"""
+Deep neural network implemented with NumPy.
+
+An N-4-6-4-2 network with ReLU hidden layers and sigmoid outputs, trained
+with mini-batch gradient descent on a binary cross-entropy loss.
+
+Without --data, N = 2: output 1 learns XOR and output 2 learns AND. With
+--data it classifies a time series: from the last N changes of the series
+(N = --window) it predicts whether the next value will rise (output 1), fall
+(output 2) or stay about the same (neither). "About the same" is a change no
+larger than the smallest third of the training changes. See
+common/timeseries.py for the file format.
+
+Run:
+    python dnn.py
+    python dnn.py --seed 7
+    python dnn.py --data ../data/timeseries.csv --window 10 --epochs 30
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from common.cli import positive_int  # noqa: E402
+from common.timeseries import load_change_windows  # noqa: E402
+
+DEFAULT_WINDOW = 10
+MAX_WINDOW = 64
+DEFAULT_SERIES_EPOCHS = 30
+DEFAULT_TRAIN_RATIO = 0.9
+SERIES_BATCH_SIZE = 32
+SERIES_LEARNING_RATE = 0.05
+
+# Classes of the time-series task; the first two are output indices.
+RISE, FALL, FLAT = 0, 1, 2
+CLASS_NAMES = ("rise", "fall", "flat")
 
 
 class DeepNeuralNetwork:
 
     def __init__(self, layer_sizes, learning_rate=0.01):
+        """
+        Create the network with random weights.
+
+        Purpose: set up a network of any layer sizes.
+
+        Args:
+            layer_sizes: neurons per layer, input first
+            learning_rate: gradient descent step size
+        """
 
         self.layer_sizes = layer_sizes
         self.learning_rate = learning_rate
@@ -30,12 +78,48 @@ class DeepNeuralNetwork:
     # -----------------------------------------
 
     def relu(self, z):
+        """
+        Rectified linear unit.
+
+        Purpose: hidden-layer activation.
+
+        Args:
+            z: weighted sums
+
+        Returns:
+            Activations with the shape of z.
+        """
+
         return np.maximum(0, z)
 
     def relu_derivative(self, z):
+        """
+        Derivative of the ReLU.
+
+        Purpose: carry the error backwards.
+
+        Args:
+            z: weighted sums
+
+        Returns:
+            Slopes with the shape of z.
+        """
+
         return (z > 0).astype(float)
 
     def sigmoid(self, z):
+        """
+        Logistic sigmoid, clipped to avoid overflow.
+
+        Purpose: output-layer activation.
+
+        Args:
+            z: weighted sums
+
+        Returns:
+            Values between 0 and 1.
+        """
+
         z = np.clip(z, -500, 500)
         return 1.0 / (1.0 + np.exp(-z))
 
@@ -44,6 +128,17 @@ class DeepNeuralNetwork:
     # -----------------------------------------
 
     def forward(self, X):
+        """
+        Forward propagation.
+
+        Purpose: compute the output of every layer.
+
+        Args:
+            X: inputs, shape (features, samples)
+
+        Returns:
+            (activations, z_values), one entry per layer.
+        """
 
         activations = [X]
         z_values = []
@@ -73,6 +168,18 @@ class DeepNeuralNetwork:
     # -----------------------------------------
 
     def calculate_loss(self, Y_pred, Y_true):
+        """
+        Binary cross-entropy loss.
+
+        Purpose: measure prediction quality.
+
+        Args:
+            Y_pred: network outputs
+            Y_true: expected outputs
+
+        Returns:
+            The mean loss.
+        """
 
         epsilon = 1e-12
 
@@ -95,6 +202,19 @@ class DeepNeuralNetwork:
     # -----------------------------------------
 
     def backward(self, Y, activations, z_values):
+        """
+        Backpropagation.
+
+        Purpose: compute gradients averaged over the batch.
+
+        Args:
+            Y: targets, shape (outputs, samples)
+            activations: from forward
+            z_values: from forward
+
+        Returns:
+            (dW, dB), one gradient per layer.
+        """
 
         batch_size = Y.shape[1]
 
@@ -129,6 +249,15 @@ class DeepNeuralNetwork:
     # -----------------------------------------
 
     def update_parameters(self, dW, dB):
+        """
+        Gradient descent step.
+
+        Purpose: change weights and biases to reduce the loss.
+
+        Args:
+            dW: weight gradients per layer
+            dB: bias gradients per layer
+        """
 
         for i in range(self.num_layers):
 
@@ -140,7 +269,19 @@ class DeepNeuralNetwork:
     # Training
     # -----------------------------------------
 
-    def train(self, X, Y, epochs=10000, batch_size=4):
+    def train(self, X, Y, epochs=10000, batch_size=4, report_every=500):
+        """
+        Mini-batch training with progress output.
+
+        Purpose: fit the network to a dataset.
+
+        Args:
+            X: inputs, shape (features, samples)
+            Y: targets, shape (outputs, samples)
+            epochs: passes over the data
+            batch_size: samples per update
+            report_every: print the loss every this many epochs
+        """
 
         samples = X.shape[1]
 
@@ -174,7 +315,7 @@ class DeepNeuralNetwork:
                 self.update_parameters(dW, dB)
 
             # Display training progress
-            if epoch % 500 == 0:
+            if epoch % report_every == 0:
 
                 activations, _ = self.forward(X)
 
@@ -194,6 +335,17 @@ class DeepNeuralNetwork:
     # -----------------------------------------
 
     def predict(self, X):
+        """
+        Compute outputs for new inputs.
+
+        Purpose: use the trained network.
+
+        Args:
+            X: inputs, shape (features, samples)
+
+        Returns:
+            Output probabilities.
+        """
 
         activations, _ = self.forward(X)
 
@@ -204,6 +356,18 @@ class DeepNeuralNetwork:
     # -----------------------------------------
 
     def evaluate(self, X, Y):
+        """
+        Fraction of outputs on the correct side of 0.5.
+
+        Purpose: measure classification accuracy.
+
+        Args:
+            X: inputs
+            Y: expected outputs
+
+        Returns:
+            Accuracy between 0 and 1.
+        """
 
         predictions = self.predict(X)
 
@@ -215,12 +379,15 @@ class DeepNeuralNetwork:
 
 
 # =================================================
-# MAIN PROGRAM
+# XOR EXAMPLE
 # =================================================
 
-if __name__ == "__main__":
+def run_xor():
+    """
+    Train on XOR and AND and print the predictions.
 
-    np.random.seed(42)
+    Purpose: default demonstration.
+    """
 
     # Architecture: 2 -> 4 -> 6 -> 4 -> 2
 
@@ -279,3 +446,128 @@ if __name__ == "__main__":
             f"Predicted: {predictions[:, i].round(4)} | "
             f"Class: {(predictions[:, i] >= 0.5).astype(int)}"
         )
+
+
+# =================================================
+# TIME-SERIES CLASSIFICATION
+# =================================================
+
+def to_classes(outputs):
+    """
+    Turn pairs of outputs (or targets) into classes.
+
+    Purpose: decide between rise, fall and flat.
+
+    Args:
+        outputs: shape (2, samples), probability of rising and falling
+
+    Returns:
+        Array of RISE, FALL or FLAT per sample.
+    """
+
+    classes = np.where(outputs[RISE] >= outputs[FALL], RISE, FALL)
+    classes[np.all(outputs < 0.5, axis=0)] = FLAT
+    return classes
+
+
+def run_series(args):
+    """
+    Classify the next movement of a time series.
+
+    Purpose: the --data mode: train, then report test accuracy against always
+    guessing the most common training class.
+
+    Args:
+        args: parsed command-line options
+    """
+
+    inputs, next_changes, train_count = load_change_windows(
+        args.data, args.window, args.train_ratio
+    )
+    sizes = np.sort(np.abs(next_changes[:train_count]))
+    threshold = sizes[train_count // 3]
+
+    # The network expects one sample per column.
+    X = inputs.T
+    Y = np.stack(
+        [next_changes > threshold, next_changes < -threshold]
+    ).astype(float)
+    print(
+        f"Data: {args.data} | {train_count} training, "
+        f"{len(inputs) - train_count} test samples"
+    )
+
+    network = DeepNeuralNetwork(
+        layer_sizes=[args.window, 4, 6, 4, 2],
+        learning_rate=SERIES_LEARNING_RATE
+    )
+    network.train(
+        X[:, :train_count],
+        Y[:, :train_count],
+        epochs=args.epochs,
+        batch_size=SERIES_BATCH_SIZE,
+        report_every=5
+    )
+
+    actual = to_classes(Y[:, train_count:])
+    predicted = to_classes(network.predict(X[:, train_count:]))
+    common = np.bincount(to_classes(Y[:, :train_count]), minlength=3).argmax()
+
+    print(
+        f"\nTest accuracy (rise / fall / flat): "
+        f"{np.mean(predicted == actual):.2%} "
+        f"(always '{CLASS_NAMES[common]}': {np.mean(actual == common):.2%})"
+    )
+
+
+def parse_arguments():
+    """
+    Read the command-line options.
+
+    Purpose: validate them and fill in defaults.
+
+    Returns:
+        The parsed options.
+    """
+
+    parser = argparse.ArgumentParser(
+        description="Deep network: XOR/AND or time-series classifier."
+    )
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--data", type=Path, help="CSV time series")
+    parser.add_argument("--window", type=positive_int)
+    parser.add_argument("--epochs", type=positive_int)
+    parser.add_argument("--train-ratio", type=float)
+    args = parser.parse_args()
+
+    series_options = (args.window, args.epochs, args.train_ratio)
+    if not args.data and any(value is not None for value in series_options):
+        parser.error("--window, --epochs and --train-ratio need --data")
+
+    args.window = args.window or DEFAULT_WINDOW
+    args.epochs = args.epochs or DEFAULT_SERIES_EPOCHS
+    if args.train_ratio is None:
+        args.train_ratio = DEFAULT_TRAIN_RATIO
+    if args.window > MAX_WINDOW:
+        parser.error(f"--window must be at most {MAX_WINDOW}")
+    return args
+
+
+def main():
+    """
+    Run the XOR/AND or the time-series task.
+
+    Purpose: program entry point.
+    """
+
+    args = parse_arguments()
+    np.random.seed(args.seed)
+
+    if args.data:
+        run_series(args)
+    else:
+        run_xor()
+
+
+if __name__ == "__main__":
+    main()

@@ -8,14 +8,19 @@
  *     h_t = tanh(W_xh x_t + W_hh h_{t-1} + b_h)
  *     y_t = W_hy h_t + b_y
  *
- * It is trained to predict the next value in a synthetic time series, using
+ * It is trained to predict the next value in a time series, using
  * Backpropagation Through Time, gradient clipping and plain gradient descent.
+ * The series is synthetic unless --data names a CSV file (see
+ * ../common/timeseries.h for the format). Values are normalized with the
+ * training mean and standard deviation.
  *
- * Build:
- *     gcc -std=c99 -O2 -Wall -Wextra rnn_numpy.c -o rnn_numpy -lm
+ * Build (from this folder):
+ *     gcc -std=c99 -O2 -Wall -Wextra rnn_numpy.c ../common/timeseries.c \
+ *         ../common/cli.c -o rnn_numpy -lm
  *
  * Run:
  *     ./rnn_numpy
+ *     ./rnn_numpy --data ../data/timeseries.csv --train-ratio 0.9 --epochs 10
  *     ./rnn_numpy --csv predictions.csv    (save test predictions for plotting)
  *     ./rnn_numpy --grad-check             (compare BPTT with numerical gradients)
  */
@@ -25,13 +30,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define POINTS 1200
-#define TRAIN_POINTS 960          /* first 80% of the series */
+#include "../common/cli.h"
+#include "../common/timeseries.h"
+
+#define SYNTHETIC_POINTS 1200
+#define DEFAULT_TRAIN_RATIO 0.8
+#define DEFAULT_EPOCHS 25
 #define WINDOW 20
-#define TRAIN_WINDOWS (TRAIN_POINTS - WINDOW)
 
 #define HIDDEN 24
-#define EPOCHS 25
 #define LEARNING_RATE 0.005
 #define CLIP_NORM 1.0
 
@@ -54,13 +61,28 @@ typedef struct {
     double y[WINDOW];
 } RNN;
 
-/* Uniform value in (0, 1). */
+/*
+ * Draw a uniform random number.
+ *
+ * Purpose: source of randomness for normal.
+ *
+ * Returns: a value strictly between 0 and 1.
+ */
 static double uniform(void)
 {
     return (rand() + 1.0) / (RAND_MAX + 2.0);
 }
 
-/* Normally distributed value (Box-Muller transform). */
+/*
+ * Draw a normal random number (Box-Muller).
+ *
+ * Purpose: initialize weights.
+ *
+ * Parameters:
+ *   stddev - standard deviation of the distribution
+ *
+ * Returns: a sample with mean 0.
+ */
 static double normal(double stddev)
 {
     const double two_pi = 6.283185307179586;
@@ -69,6 +91,15 @@ static double normal(double stddev)
     return stddev * radius * cos(two_pi * uniform());
 }
 
+/*
+ * Initialize weights randomly and biases to zero.
+ *
+ * Purpose: prepare the network before training.
+ *
+ * Parameters:
+ *   rnn  - network to set up
+ *   seed - random seed
+ */
 static void rnn_init(RNN *rnn, unsigned seed)
 {
     memset(rnn, 0, sizeof(*rnn));   /* biases start at zero */
@@ -83,7 +114,15 @@ static void rnn_init(RNN *rnn, unsigned seed)
         W_HY(rnn->params)[i] = normal(sqrt(1.0 / HIDDEN));
 }
 
-/* Process WINDOW inputs, filling rnn->h and rnn->y. */
+/*
+ * Process one window of inputs.
+ *
+ * Purpose: fill rnn->h and rnn->y with states and predictions.
+ *
+ * Parameters:
+ *   rnn - the network
+ *   x   - WINDOW consecutive values
+ */
 static void rnn_forward(RNN *rnn, const double *x)
 {
     const double *p = rnn->params;
@@ -106,7 +145,17 @@ static void rnn_forward(RNN *rnn, const double *x)
     }
 }
 
-/* Mean squared error of the most recent forward pass. */
+/*
+ * Mean squared error of the latest forward pass.
+ *
+ * Purpose: measure how far the predictions are off.
+ *
+ * Parameters:
+ *   rnn     - the network after rnn_forward
+ *   targets - WINDOW expected values
+ *
+ * Returns: the loss.
+ */
 static double rnn_loss(const RNN *rnn, const double *targets)
 {
     double total = 0.0;
@@ -118,8 +167,18 @@ static double rnn_loss(const RNN *rnn, const double *targets)
     return total / WINDOW;
 }
 
-/* Forward pass plus Backpropagation Through Time. Fills rnn->grads and
- * returns the loss. */
+/*
+ * Forward pass plus Backpropagation Through Time.
+ *
+ * Purpose: fill rnn->grads for one window.
+ *
+ * Parameters:
+ *   rnn     - the network
+ *   x       - WINDOW inputs
+ *   targets - WINDOW expected values
+ *
+ * Returns: the loss before any update.
+ */
 static double rnn_gradients(RNN *rnn, const double *x, const double *targets)
 {
     const double *p = rnn->params;
@@ -161,7 +220,18 @@ static double rnn_gradients(RNN *rnn, const double *x, const double *targets)
     return rnn_loss(rnn, targets);
 }
 
-/* One training update on a single window. */
+/*
+ * One training update on a single window.
+ *
+ * Purpose: clip the gradients and apply gradient descent.
+ *
+ * Parameters:
+ *   rnn     - the network
+ *   x       - WINDOW inputs
+ *   targets - WINDOW expected values
+ *
+ * Returns: the loss before the update.
+ */
 static double rnn_train_sequence(RNN *rnn, const double *x,
                                  const double *targets)
 {
@@ -181,27 +251,42 @@ static double rnn_train_sequence(RNN *rnn, const double *x,
     return loss;
 }
 
-/* Build the normalized series and report the mean and std used. */
-static void make_dataset(double *series, double *mean, double *std)
+/*
+ * Generate the built-in example series.
+ *
+ * Purpose: provide data when --data is not given.
+ *
+ * Parameters:
+ *   count - receives the number of values
+ *
+ * Returns: the series, which the caller frees.
+ */
+static double *make_synthetic_series(int *count)
 {
-    double sum = 0.0, squares = 0.0;
+    double *series = malloc(SYNTHETIC_POINTS * sizeof(double));
 
-    for (int i = 0; i < POINTS; i++) {
-        double t = 80.0 * i / (POINTS - 1);
+    if (!series) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    for (int i = 0; i < SYNTHETIC_POINTS; i++) {
+        double t = 80.0 * i / (SYNTHETIC_POINTS - 1);
 
         series[i] = sin(t) + 0.35 * sin(0.23 * t) + 0.10 * sin(2.7 * t);
-        sum += series[i];
     }
-    *mean = sum / POINTS;
-
-    for (int i = 0; i < POINTS; i++)
-        squares += (series[i] - *mean) * (series[i] - *mean);
-    *std = sqrt(squares / POINTS);
-
-    for (int i = 0; i < POINTS; i++)
-        series[i] = (series[i] - *mean) / *std;
+    *count = SYNTHETIC_POINTS;
+    return series;
 }
 
+/*
+ * Shuffle an array in place (Fisher-Yates).
+ *
+ * Purpose: visit training windows in a new order every epoch.
+ *
+ * Parameters:
+ *   values - array to shuffle
+ *   count  - number of elements
+ */
 static void shuffle(int *values, int count)
 {
     for (int i = count - 1; i > 0; i--) {
@@ -212,20 +297,36 @@ static void shuffle(int *values, int count)
     }
 }
 
-static void train(RNN *rnn, const double *series)
+/*
+ * Train on all windows of the training part.
+ *
+ * Purpose: fit the network and print the loss per epoch.
+ *
+ * Parameters:
+ *   rnn    - the network
+ *   series - normalized series
+ *   split  - index of the first test value, greater than WINDOW
+ *   epochs - passes over the windows
+ */
+static void train(RNN *rnn, const double *series, int split, int epochs)
 {
-    int order[TRAIN_WINDOWS];
+    int window_count = split - WINDOW;
+    int *order = malloc((size_t)window_count * sizeof(int));
 
+    if (!order) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
     srand(42);
 
-    for (int epoch = 1; epoch <= EPOCHS; epoch++) {
+    for (int epoch = 1; epoch <= epochs; epoch++) {
         double total = 0.0;
 
-        for (int i = 0; i < TRAIN_WINDOWS; i++)
+        for (int i = 0; i < window_count; i++)
             order[i] = i;
-        shuffle(order, TRAIN_WINDOWS);
+        shuffle(order, window_count);
 
-        for (int i = 0; i < TRAIN_WINDOWS; i++) {
+        for (int i = 0; i < window_count; i++) {
             const double *x = series + order[i];
 
             /* The target window is the input window shifted by one step. */
@@ -233,16 +334,30 @@ static void train(RNN *rnn, const double *series)
         }
 
         printf("Epoch %02d/%d - mean training loss: %.6f\n",
-               epoch, EPOCHS, total / TRAIN_WINDOWS);
+               epoch, epochs, total / window_count);
     }
+    free(order);
 }
 
-/* One-step-ahead prediction over the test part, in the original scale. */
-static int evaluate(RNN *rnn, const double *series, double mean, double std,
-                    const char *csv_path)
+/*
+ * One-step-ahead prediction over the test part.
+ *
+ * Purpose: report the error in the units of the data and optionally save the
+ * predictions.
+ *
+ * Parameters:
+ *   rnn      - trained network
+ *   series   - normalized series
+ *   split    - index of the first test value
+ *   count    - length of the series
+ *   scaler   - restores the original scale
+ *   csv_path - output file, or NULL
+ *
+ * Returns: 1 on success, 0 if the file could not be written.
+ */
+static int evaluate(RNN *rnn, const double *series, int split, int count,
+                    const Scaler *scaler, const char *csv_path)
 {
-    /* As in the Python, the first test target is index TRAIN_POINTS - 1. */
-    const int first = TRAIN_POINTS - 1;
     FILE *csv = NULL;
     double total = 0.0;
 
@@ -255,19 +370,19 @@ static int evaluate(RNN *rnn, const double *series, double mean, double std,
         fprintf(csv, "step,actual,prediction\n");
     }
 
-    for (int target = first; target < POINTS; target++) {
+    for (int target = split; target < count; target++) {
         rnn_forward(rnn, series + target - WINDOW);
 
-        double predicted = rnn->y[WINDOW - 1] * std + mean;
-        double actual = series[target] * std + mean;
+        double predicted = scaler_restore(scaler, rnn->y[WINDOW - 1]);
+        double actual = scaler_restore(scaler, series[target]);
 
         total += (predicted - actual) * (predicted - actual);
         if (csv)
-            fprintf(csv, "%d,%.8f,%.8f\n", target - first, actual, predicted);
+            fprintf(csv, "%d,%.8f,%.8f\n", target - split, actual, predicted);
     }
 
     printf("\nTest one-step-ahead MSE (original scale): %.6f\n",
-           total / (POINTS - first));
+           total / (count - split));
 
     if (csv) {
         int failed = ferror(csv);
@@ -281,7 +396,17 @@ static int evaluate(RNN *rnn, const double *series, double mean, double std,
     return 1;
 }
 
-/* Compare every BPTT gradient with a central finite difference. */
+/*
+ * Compare BPTT gradients with finite differences.
+ *
+ * Purpose: verify the hand-written backward pass.
+ *
+ * Parameters:
+ *   rnn    - freshly initialized network
+ *   series - more than WINDOW normalized values
+ *
+ * Returns: 1 if the check passes, else 0.
+ */
 static int gradient_check(RNN *rnn, const double *series)
 {
     const double eps = 1e-5;
@@ -317,33 +442,78 @@ static int gradient_check(RNN *rnn, const double *series)
     return passed;
 }
 
+/*
+ * Parse options, prepare the series, then train or check.
+ *
+ * Purpose: program entry point.
+ *
+ * Parameters:
+ *   argc - number of arguments
+ *   argv - the arguments
+ *
+ * Returns: EXIT_SUCCESS, or EXIT_FAILURE on any error.
+ */
 int main(int argc, char **argv)
 {
     const char *csv_path = NULL;
+    const char *data_path = NULL;
+    double train_ratio = DEFAULT_TRAIN_RATIO;
+    int epochs = DEFAULT_EPOCHS;
     int check_only = 0;
 
     for (int a = 1; a < argc; a++) {
-        if (strcmp(argv[a], "--grad-check") == 0) {
+        const char *name = argv[a];
+        int has_value = a + 1 < argc;
+
+        if (strcmp(name, "--grad-check") == 0) {
             check_only = 1;
-        } else if (strcmp(argv[a], "--csv") == 0 && a + 1 < argc) {
+        } else if (strcmp(name, "--csv") == 0 && has_value) {
             csv_path = argv[++a];
+        } else if (strcmp(name, "--data") == 0 && has_value) {
+            data_path = argv[++a];
+        } else if (strcmp(name, "--train-ratio") == 0 && has_value) {
+            train_ratio = cli_number(name, argv[++a], 0.01, 0.99);
+        } else if (strcmp(name, "--epochs") == 0 && has_value) {
+            epochs = (int)cli_number(name, argv[++a], 1, 1000000);
         } else {
-            fprintf(stderr, "Usage: %s [--csv FILE] [--grad-check]\n", argv[0]);
+            fprintf(stderr,
+                    "Usage: %s [--data FILE.csv] [--train-ratio X]\n"
+                    "          [--epochs N] [--csv FILE] [--grad-check]\n",
+                    argv[0]);
             return EXIT_FAILURE;
         }
     }
 
-    double series[POINTS];
-    double mean, std;
-    make_dataset(series, &mean, &std);
+    int count;
+    double *series = data_path ? timeseries_load(data_path, &count)
+                               : make_synthetic_series(&count);
+    int split = timeseries_split(count, train_ratio);
+
+    /* Training needs one window and its target; testing needs one value. */
+    if (split <= WINDOW || split >= count) {
+        fprintf(stderr, "%d values is too few for window %d and train ratio "
+                "%g\n", count, WINDOW, train_ratio);
+        free(series);
+        return EXIT_FAILURE;
+    }
+    if (data_path)
+        printf("Data: %s | %d values | %d training, %d test\n",
+               data_path, count, split, count - split);
+
+    Scaler scaler = scaler_fit(series, split);
+    scaler_apply(&scaler, series, count);
 
     RNN rnn;
     rnn_init(&rnn, 7);
 
-    if (check_only)
-        return gradient_check(&rnn, series) ? EXIT_SUCCESS : EXIT_FAILURE;
+    int passed;
+    if (check_only) {
+        passed = gradient_check(&rnn, series);
+    } else {
+        train(&rnn, series, split, epochs);
+        passed = evaluate(&rnn, series, split, count, &scaler, csv_path);
+    }
 
-    train(&rnn, series);
-    return evaluate(&rnn, series, mean, std, csv_path) ? EXIT_SUCCESS
-                                                       : EXIT_FAILURE;
+    free(series);
+    return passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }

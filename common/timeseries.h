@@ -1,0 +1,41 @@
+/*
+ * Time-series loading and preparation shared by the C networks.
+ *
+ * File format: CSV with one observation per line in time order, the value in
+ * the last column and an optional header line. Blank lines are ignored.
+ */
+
+#ifndef TIMESERIES_H
+#define TIMESERIES_H
+
+/* Data file used by default, relative to a network's own folder. */
+#define TIMESERIES_DEFAULT_FILE "../data/timeseries.csv"
+
+/* Largest number of observations accepted from one file. */
+#define TIMESERIES_MAX_VALUES 10000000
+
+/* Offset and scale that map a series to zero mean and unit variance. */
+typedef struct {
+    double mean;
+    double std;
+} Scaler;
+
+/* Step-to-step changes of a series, prepared for sliding-window classifiers. */
+typedef struct {
+    double *changes;   /* value[i + 1] - value[i], divided by `scale` */
+    double scale;      /* root mean square of the training changes */
+    int window;        /* number of changes in one input */
+    int sample_count;  /* sample s: input changes[s .. s + window - 1] */
+    int train_count;   /* the first train_count samples are for training */
+} ChangeSet;
+
+double *timeseries_load(const char *path, int *count);
+int timeseries_split(int count, double train_ratio);
+Scaler scaler_fit(const double *values, int count);
+void scaler_apply(const Scaler *scaler, double *values, int count);
+double scaler_restore(const Scaler *scaler, double value);
+void change_set_load(ChangeSet *set, const char *path, int window,
+                     double train_ratio);
+void change_set_free(ChangeSet *set);
+
+#endif

@@ -6,13 +6,15 @@
  * value of a time series from the previous N values. Backpropagation
  * Through Time, gradient clipping and Adam are written out by hand.
  *
- * The series is read from a CSV file (default data/timeseries.csv): one
- * observation per line in time order, with the value in the last column and
- * an optional header line. The first part is used for training and the rest
- * for testing (--train-ratio, default 0.9).
+ * The series is read from a CSV file (default ../data/timeseries.csv, see
+ * ../common/timeseries.h for the format). The first part is used for training
+ * and the rest for testing (--train-ratio, default 0.9). Values are
+ * normalized with the training mean and standard deviation, so the MSE shown
+ * is in normalized units and predictions are in the file's units.
  *
- * Build:
- *     gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c -o lstm_gru -lm
+ * Build (from this folder):
+ *     gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c ../common/timeseries.c \
+ *         ../common/cli.c -o lstm_gru -lm
  *
  * Run:
  *     ./lstm_gru                  (trains both, one after the other)
@@ -45,10 +47,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define DEFAULT_DATA_FILE "data/timeseries.csv"
+#include "../common/cli.h"
+#include "../common/timeseries.h"
+
 #define DEFAULT_TRAIN_RATIO 0.9
-#define MAX_LINE 1024
-#define MAX_VALUES 10000000
 
 /* Order of the weight blocks inside each cell type. */
 enum { LSTM_F, LSTM_I, LSTM_G, LSTM_O, LSTM_GATES };
@@ -80,6 +82,17 @@ typedef struct {
     double *dh, *dc, *dv;
 } Network;
 
+/*
+ * Allocate zeroed memory or exit.
+ *
+ * Purpose: keep allocation error handling in one place.
+ *
+ * Parameters:
+ *   count - number of elements
+ *   size  - bytes per element
+ *
+ * Returns: the new block, which the caller frees.
+ */
 static void *xcalloc(size_t count, size_t size)
 {
     void *p = calloc(count, size);
@@ -90,37 +103,110 @@ static void *xcalloc(size_t count, size_t size)
     return p;
 }
 
+/*
+ * Logistic sigmoid.
+ *
+ * Purpose: activation of the gates.
+ *
+ * Parameters:
+ *   x - pre-activation value
+ *
+ * Returns: a value between 0 and 1.
+ */
 static double sigmoid(double x)
 {
     return 1.0 / (1.0 + exp(-x));
 }
 
+/*
+ * Draw a uniform random number.
+ *
+ * Purpose: initialize parameters.
+ *
+ * Parameters:
+ *   low  - lower bound
+ *   high - upper bound
+ *
+ * Returns: a value between low and high.
+ */
 static double uniform(double low, double high)
 {
     return low + (high - low) * (rand() / (double)RAND_MAX);
 }
 
-/* Offsets into the flat parameter / gradient arrays. */
+/*
+ * Locate a gate's weight matrix.
+ *
+ * Purpose: index into the flat parameter and gradient arrays.
+ *
+ * Parameters:
+ *   m    - the network
+ *   gate - gate index (LSTM_* or GRU_*)
+ *
+ * Returns: offset of the first weight of that gate.
+ */
 static int w_offset(const Network *m, int gate)
 {
     return gate * m->hidden * m->v_size;
 }
 
+/*
+ * Locate a gate's bias vector.
+ *
+ * Purpose: index into the flat parameter and gradient arrays.
+ *
+ * Parameters:
+ *   m    - the network
+ *   gate - gate index (LSTM_* or GRU_*)
+ *
+ * Returns: offset of the first bias of that gate.
+ */
 static int b_offset(const Network *m, int gate)
 {
     return m->gates * m->hidden * m->v_size + gate * m->hidden;
 }
 
+/*
+ * Locate the output weights.
+ *
+ * Purpose: index into the flat parameter and gradient arrays.
+ *
+ * Parameters:
+ *   m - the network
+ *
+ * Returns: offset of W_y.
+ */
 static int wy_offset(const Network *m)
 {
     return b_offset(m, m->gates);
 }
 
+/*
+ * Locate the output bias.
+ *
+ * Purpose: index into the flat parameter and gradient arrays.
+ *
+ * Parameters:
+ *   m - the network
+ *
+ * Returns: offset of b_y.
+ */
 static int by_offset(const Network *m)
 {
     return wy_offset(m) + m->hidden;
 }
 
+/*
+ * Allocate and randomly initialize a network.
+ *
+ * Purpose: prepare an LSTM or GRU before training.
+ *
+ * Parameters:
+ *   m       - network to set up
+ *   type    - MODEL_LSTM or MODEL_GRU
+ *   hidden  - number of hidden units
+ *   seq_len - number of time steps per input
+ */
 static void network_init(Network *m, ModelType type, int hidden, int seq_len)
 {
     int H = hidden, V = hidden + 1, T = seq_len;
@@ -155,6 +241,14 @@ static void network_init(Network *m, ModelType type, int hidden, int seq_len)
         m->params[p] = uniform(-limit, limit);
 }
 
+/*
+ * Release a network's memory.
+ *
+ * Purpose: pair with network_init.
+ *
+ * Parameters:
+ *   m - the network
+ */
 static void network_free(Network *m)
 {
     free(m->params);
@@ -171,7 +265,19 @@ static void network_free(Network *m)
     free(m->dv);
 }
 
-/* b[j] + W[j] . v for one unit of one gate. */
+/*
+ * Compute b[j] + W[j] . v for one unit of one gate.
+ *
+ * Purpose: shared pre-activation of all gates.
+ *
+ * Parameters:
+ *   m    - the network
+ *   gate - gate index
+ *   j    - hidden unit
+ *   v    - input vector [x_t, h_{t-1}]
+ *
+ * Returns: the pre-activation value.
+ */
 static double affine(const Network *m, int gate, int j, const double *v)
 {
     const double *W = m->params + w_offset(m, gate) + j * m->v_size;
@@ -182,6 +288,15 @@ static double affine(const Network *m, int gate, int j, const double *v)
     return sum;
 }
 
+/*
+ * Run one LSTM time step.
+ *
+ * Purpose: compute gates, cell state and hidden state at time t.
+ *
+ * Parameters:
+ *   m - the network, with v filled for step t
+ *   t - time step
+ */
 static void lstm_step(Network *m, int t)
 {
     int H = m->hidden;
@@ -207,6 +322,15 @@ static void lstm_step(Network *m, int t)
     }
 }
 
+/*
+ * Run one GRU time step.
+ *
+ * Purpose: compute gates and hidden state at time t.
+ *
+ * Parameters:
+ *   m - the network, with v filled for step t
+ *   t - time step
+ */
 static void gru_step(Network *m, int t)
 {
     int H = m->hidden, V = m->v_size;
@@ -237,7 +361,17 @@ static void gru_step(Network *m, int t)
     }
 }
 
-/* Run seq_len input values through the cell and return the prediction. */
+/*
+ * Process one input window.
+ *
+ * Purpose: predict the next value of the series.
+ *
+ * Parameters:
+ *   m - the network
+ *   x - seq_len consecutive values
+ *
+ * Returns: the predicted next value.
+ */
 static double network_forward(Network *m, const double *x)
 {
     int H = m->hidden;
@@ -263,8 +397,17 @@ static double network_forward(Network *m, const double *x)
 }
 
 /*
- * Accumulate gradients for one unit of one gate, given the gradient at its
- * pre-activation, and pass the gradient back to the gate's input v.
+ * Backpropagate through one unit of one gate.
+ *
+ * Purpose: accumulate its weight and bias gradients and pass the gradient
+ * back to the input v.
+ *
+ * Parameters:
+ *   m     - the network
+ *   gate  - gate index
+ *   j     - hidden unit
+ *   delta - gradient at the pre-activation
+ *   v     - input vector of the step
  */
 static void backprop_affine(Network *m, int gate, int j, double delta,
                             const double *v)
@@ -279,7 +422,16 @@ static void backprop_affine(Network *m, int gate, int j, double delta,
     }
 }
 
-/* On entry m->dh and m->dc hold the gradients for h_t and c_t. */
+/*
+ * Backpropagate one LSTM time step.
+ *
+ * Purpose: part of BPTT. On entry m->dh and m->dc hold the gradients for h_t
+ * and c_t; on exit those for t - 1.
+ *
+ * Parameters:
+ *   m - the network
+ *   t - time step
+ */
 static void lstm_step_backward(Network *m, int t)
 {
     int H = m->hidden;
@@ -312,7 +464,16 @@ static void lstm_step_backward(Network *m, int t)
     memcpy(m->dh, m->dv + 1, H * sizeof(double));
 }
 
-/* On entry m->dh holds the gradient for h_t. */
+/*
+ * Backpropagate one GRU time step.
+ *
+ * Purpose: part of BPTT. On entry m->dh holds the gradient for h_t; on exit
+ * that for h_{t-1}.
+ *
+ * Parameters:
+ *   m - the network
+ *   t - time step
+ */
 static void gru_step_backward(Network *m, int t)
 {
     int H = m->hidden, V = m->v_size;
@@ -354,8 +515,13 @@ static void gru_step_backward(Network *m, int t)
 }
 
 /*
- * Backpropagation Through Time for the most recent forward pass.
- * dy is dLoss/dprediction. Gradients are added to m->grads.
+ * Backpropagation Through Time.
+ *
+ * Purpose: add the gradients of the most recent forward pass to m->grads.
+ *
+ * Parameters:
+ *   m  - the network
+ *   dy - derivative of the loss with respect to the prediction
  */
 static void network_backward(Network *m, double dy)
 {
@@ -379,6 +545,15 @@ static void network_backward(Network *m, double dy)
     }
 }
 
+/*
+ * Limit the overall gradient norm.
+ *
+ * Purpose: prevent exploding gradients.
+ *
+ * Parameters:
+ *   m        - the network
+ *   max_norm - largest allowed L2 norm
+ */
 static void clip_gradients(Network *m, double max_norm)
 {
     double sum = 0.0;
@@ -391,6 +566,15 @@ static void clip_gradients(Network *m, double max_norm)
             m->grads[p] *= scale;
 }
 
+/*
+ * Apply one Adam optimizer step.
+ *
+ * Purpose: update all parameters from m->grads.
+ *
+ * Parameters:
+ *   m             - the network
+ *   learning_rate - step size
+ */
 static void adam_update(Network *m, double learning_rate)
 {
     const double beta1 = 0.9, beta2 = 0.999, epsilon = 1e-8;
@@ -408,7 +592,19 @@ static void adam_update(Network *m, double learning_rate)
     }
 }
 
-/* The input window for target index t is series[t - seq_len .. t - 1]. */
+/*
+ * Mean squared error over a range of targets.
+ *
+ * Purpose: measure prediction quality on unseen data.
+ *
+ * Parameters:
+ *   m      - the network
+ *   series - normalized series
+ *   start  - first target index, at least seq_len
+ *   stop   - one past the last target index
+ *
+ * Returns: the mean squared error.
+ */
 static double evaluate(Network *m, const double *series, int start, int stop)
 {
     double total = 0.0;
@@ -419,6 +615,15 @@ static double evaluate(Network *m, const double *series, int start, int stop)
     return total / (stop - start);
 }
 
+/*
+ * Shuffle an array in place (Fisher-Yates).
+ *
+ * Purpose: visit training windows in a new order every epoch.
+ *
+ * Parameters:
+ *   values - array to shuffle
+ *   count  - number of elements
+ */
 static void shuffle(int *values, int count)
 {
     for (int i = count - 1; i > 0; i--) {
@@ -429,7 +634,20 @@ static void shuffle(int *values, int count)
     }
 }
 
-/* Targets before `split` are for training; the rest, up to `count`, test. */
+/*
+ * Train with mini-batches and print progress.
+ *
+ * Purpose: fit the network to the training part of the series.
+ *
+ * Parameters:
+ *   m             - the network
+ *   series        - normalized series
+ *   split         - index of the first test value
+ *   count         - length of the series
+ *   epochs        - passes over the training windows
+ *   batch_size    - windows per update
+ *   learning_rate - Adam step size
+ */
 static void train(Network *m, const double *series, int split, int count,
                   int epochs, int batch_size, double learning_rate)
 {
@@ -471,7 +689,17 @@ static void train(Network *m, const double *series, int split, int count,
     free(order);
 }
 
-/* Compare every BPTT gradient with a central finite difference. */
+/*
+ * Compare BPTT gradients with finite differences.
+ *
+ * Purpose: verify the hand-written backward pass.
+ *
+ * Parameters:
+ *   m      - freshly initialized network
+ *   series - normalized series with more than seq_len values
+ *
+ * Returns: 1 if the check passes, else 0.
+ */
 static int gradient_check(Network *m, const double *series)
 {
     const double eps = 1e-5;
@@ -504,6 +732,14 @@ static int gradient_check(Network *m, const double *series)
     return passed;
 }
 
+/*
+ * Print the command-line help.
+ *
+ * Purpose: explain the options after bad arguments.
+ *
+ * Parameters:
+ *   program - name the program was started with
+ */
 static void usage(const char *program)
 {
     fprintf(stderr,
@@ -515,85 +751,16 @@ static void usage(const char *program)
 }
 
 /*
- * Read the last column of every line of a CSV file. The first line may be a
- * header; blank lines are skipped. Exits on anything else that is not a
- * finite number. The caller frees the returned array.
+ * Parse options, load the series, then train or check.
+ *
+ * Purpose: program entry point.
+ *
+ * Parameters:
+ *   argc - number of arguments
+ *   argv - the arguments
+ *
+ * Returns: EXIT_SUCCESS, or EXIT_FAILURE on any error.
  */
-static double *load_series(const char *path, int *count)
-{
-    FILE *file = fopen(path, "r");
-    if (!file) {
-        perror(path);
-        exit(EXIT_FAILURE);
-    }
-
-    char line[MAX_LINE];
-    double *values = NULL;
-    int used = 0, capacity = 0, line_number = 0;
-
-    while (fgets(line, sizeof(line), file)) {
-        line_number++;
-
-        if (!strchr(line, '\n') && !feof(file)) {
-            fprintf(stderr, "%s:%d: line too long\n", path, line_number);
-            exit(EXIT_FAILURE);
-        }
-        if (line[strspn(line, " \t\r\n")] == '\0')
-            continue;
-
-        const char *comma = strrchr(line, ',');
-        const char *field = comma ? comma + 1 : line;
-        char *end;
-        double value = strtod(field, &end);
-
-        if (end == field || end[strspn(end, " \t\r\n")] != '\0'
-            || !isfinite(value)) {
-            if (line_number == 1)
-                continue;                /* header */
-            fprintf(stderr, "%s:%d: not a number\n", path, line_number);
-            exit(EXIT_FAILURE);
-        }
-
-        if (used == MAX_VALUES) {
-            fprintf(stderr, "%s: more than %d values\n", path, MAX_VALUES);
-            exit(EXIT_FAILURE);
-        }
-        if (used == capacity) {
-            capacity = capacity ? 2 * capacity : 1024;
-            values = realloc(values, capacity * sizeof(double));
-            if (!values) {
-                fprintf(stderr, "Out of memory\n");
-                exit(EXIT_FAILURE);
-            }
-        }
-        values[used++] = value;
-    }
-
-    if (ferror(file)) {
-        fprintf(stderr, "%s: read error\n", path);
-        exit(EXIT_FAILURE);
-    }
-    fclose(file);
-
-    *count = used;
-    return values;
-}
-
-/* Parse a number in [min, max], or exit with a usage message. */
-static double parse_number(const char *program, const char *text,
-                           double min, double max)
-{
-    char *end;
-    double value = strtod(text, &end);
-
-    if (end == text || *end != '\0' || !(value >= min && value <= max)) {
-        fprintf(stderr, "Invalid value: %s\n", text);
-        usage(program);
-        exit(EXIT_FAILURE);
-    }
-    return value;
-}
-
 int main(int argc, char **argv)
 {
     int epochs = 30, batch_size = 32, hidden = 8, seq_len = 20;
@@ -601,7 +768,7 @@ int main(int argc, char **argv)
     int run_lstm = 1, run_gru = 1;
     double learning_rate = 0.001;
     double train_ratio = DEFAULT_TRAIN_RATIO;
-    const char *data_file = DEFAULT_DATA_FILE;
+    const char *data_file = TIMESERIES_DEFAULT_FILE;
 
     for (int a = 1; a < argc; a++) {
         const char *name = argv[a];
@@ -627,19 +794,19 @@ int main(int argc, char **argv)
             }
         }
         else if (strcmp(name, "--epochs") == 0)
-            epochs = (int)parse_number(argv[0], value, 1, 1000000);
+            epochs = (int)cli_number(name, value, 1, 1000000);
         else if (strcmp(name, "--batch-size") == 0)
-            batch_size = (int)parse_number(argv[0], value, 1, MAX_VALUES);
+            batch_size = (int)cli_number(name, value, 1, TIMESERIES_MAX_VALUES);
         else if (strcmp(name, "--data") == 0)
             data_file = value;
         else if (strcmp(name, "--train-ratio") == 0)
-            train_ratio = parse_number(argv[0], value, 0.01, 0.99);
+            train_ratio = cli_number(name, value, 0.01, 0.99);
         else if (strcmp(name, "--learning-rate") == 0)
-            learning_rate = parse_number(argv[0], value, 1e-12, 10.0);
+            learning_rate = cli_number(name, value, 1e-12, 10.0);
         else if (strcmp(name, "--hidden-size") == 0)
-            hidden = (int)parse_number(argv[0], value, 1, 1024);
+            hidden = (int)cli_number(name, value, 1, 1024);
         else if (strcmp(name, "--sequence-length") == 0)
-            seq_len = (int)parse_number(argv[0], value, 1, MAX_VALUES);
+            seq_len = (int)cli_number(name, value, 1, TIMESERIES_MAX_VALUES);
         else {
             usage(argv[0]);
             return EXIT_FAILURE;
@@ -647,10 +814,8 @@ int main(int argc, char **argv)
     }
 
     int count;
-    double *series = load_series(data_file, &count);
-
-    /* The small offset stops 0.9 * 10000 rounding down to 8999. */
-    int split = (int)(count * train_ratio + 1e-9);
+    double *series = timeseries_load(data_file, &count);
+    int split = timeseries_split(count, train_ratio);
 
     if (split <= seq_len || split >= count) {
         fprintf(stderr,
@@ -662,6 +827,9 @@ int main(int argc, char **argv)
 
     printf("Data: %s | %d values | %d training, %d test\n",
            data_file, count, split, count - split);
+
+    Scaler scaler = scaler_fit(series, split);
+    scaler_apply(&scaler, series, count);
 
     int status = EXIT_SUCCESS;
     for (int type = MODEL_LSTM; type <= MODEL_GRU; type++) {
@@ -688,9 +856,13 @@ int main(int argc, char **argv)
                   learning_rate);
 
             printf("\nExample predictions:\n");
-            for (int t = split; t < split + 5 && t < count; t++)
+            for (int t = split; t < split + 5 && t < count; t++) {
+                double y = network_forward(&model, series + t - seq_len);
+
                 printf("  target = % .4f | prediction = % .4f\n",
-                       series[t], network_forward(&model, series + t - seq_len));
+                       scaler_restore(&scaler, series[t]),
+                       scaler_restore(&scaler, y));
+            }
         }
 
         network_free(&model);

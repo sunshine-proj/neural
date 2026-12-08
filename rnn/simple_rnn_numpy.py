@@ -3,7 +3,8 @@ A simple Elman RNN implemented from scratch with NumPy.
 
 Task:
     Given a sequence of values, predict the next value at every time step.
-    The example trains on a sine wave:
+    The example trains on a sine wave, or on a CSV file given with --data
+    (see common/timeseries.py):
         input  = [x(t), x(t+1), ..., x(t+T-1)]
         target = [x(t+1), x(t+2), ..., x(t+T)]
 
@@ -16,15 +17,43 @@ SGD, and global gradient clipping.
 
 Requirements:
     pip install numpy matplotlib
+
+Run:
+    python simple_rnn_numpy.py
+    python simple_rnn_numpy.py --data ../data/timeseries.csv --epochs 10
 """
+
+import argparse
+import sys
+from pathlib import Path
 
 import numpy as np
 import matplotlib.pyplot as plt
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from common.cli import positive_int  # noqa: E402
+from common.timeseries import load_series, normalize_series  # noqa: E402
+
+SEQUENCE_LENGTH = 25
 
 
 class SimpleRNN:
     def __init__(self, input_size, hidden_size, output_size, learning_rate=0.01,
                  seed=42):
+        """
+        Create the network with random weights.
+
+        Purpose: set up the RNN before training.
+
+        Args:
+            input_size: features per time step
+            hidden_size: hidden units
+            output_size: outputs per time step
+            learning_rate: gradient descent step size
+            seed: random seed
+        """
+
         rng = np.random.default_rng(seed)
 
         self.input_size = input_size
@@ -48,9 +77,18 @@ class SimpleRNN:
 
     def forward(self, sequence, h0=None):
         """
-        sequence shape: (time_steps, input_size)
-        Returns predictions with shape (time_steps, output_size).
+        Process one sequence.
+
+        Purpose: compute predictions and the values BPTT needs.
+
+        Args:
+            sequence: shape (time_steps, input_size)
+            h0: initial hidden state, zeros if None
+
+        Returns:
+            (predictions, cache, final hidden state).
         """
+
         if h0 is None:
             h_prev = np.zeros((self.hidden_size, 1))
         else:
@@ -78,9 +116,17 @@ class SimpleRNN:
         """
         Train on one sequence using BPTT.
 
-        sequence shape: (T, input_size)
-        targets shape:  (T, output_size)
+        Purpose: learn from a single window.
+
+        Args:
+            sequence: shape (time_steps, input_size)
+            targets: shape (time_steps, output_size)
+            clip_value: largest allowed gradient norm
+
+        Returns:
+            The loss before the update.
         """
+
         predictions, cache, _ = self.forward(sequence)
 
         targets = np.asarray(targets)
@@ -140,35 +186,95 @@ class SimpleRNN:
         return float(loss)
 
     def predict(self, sequence):
+        """
+        Compute predictions for a sequence.
+
+        Purpose: use the trained network.
+
+        Args:
+            sequence: shape (time_steps, input_size)
+
+        Returns:
+            Predictions, shape (time_steps, output_size).
+        """
+
         predictions, _, _ = self.forward(sequence)
         return predictions
 
 
 def make_sine_data():
-    """Create a smooth sequence and normalize it for training."""
-    t = np.linspace(0, 80, 5000)
-    values = np.sin(t).astype(np.float64)
+    """
+    Create a sine-wave series.
 
-    # Each example is a short input window and its one-step-shifted target.
-    sequence_length = 25
-    X, Y = [], []
+    Purpose: provide data when --data is not given.
 
-    for start in range(len(values) - sequence_length - 1):
-        X.append(values[start:start + sequence_length, None])
-        Y.append(values[start + 1:start + sequence_length + 1, None])
+    Returns:
+        1-D array of raw values.
+    """
 
-    return np.asarray(X), np.asarray(Y), values
+    return np.sin(np.linspace(0, 80, 5000))
+
+
+def make_windows(values, sequence_length):
+    """
+    Cut a series into windows.
+
+    Purpose: pair each window with the same window one step later.
+
+    Args:
+        values: 1-D array
+        sequence_length: steps per window
+
+    Returns:
+        (inputs, targets), each of shape (windows, sequence_length, 1).
+    """
+
+    inputs, targets = [], []
+
+    for start in range(len(values) - sequence_length):
+        inputs.append(values[start:start + sequence_length, None])
+        targets.append(values[start + 1:start + sequence_length + 1, None])
+
+    return np.asarray(inputs), np.asarray(targets)
+
+
+def parse_arguments():
+    """
+    Read the command-line options.
+
+    Purpose: choose the data and training length.
+
+    Returns:
+        The parsed options.
+    """
+
+    parser = argparse.ArgumentParser(description="Train a simple RNN.")
+    parser.add_argument("--data", type=Path, help="CSV time series to learn")
+    parser.add_argument("--train-ratio", type=float, default=0.8)
+    parser.add_argument("--epochs", type=positive_int, default=30)
+    return parser.parse_args()
 
 
 def main():
+    """
+    Train the RNN, then plot one test sequence.
+
+    Purpose: program entry point.
+    """
+
+    args = parse_arguments()
     np.random.seed(42)
 
-    X, Y, full_series = make_sine_data()
+    values = load_series(args.data) if args.data else make_sine_data()
+    series, split, _, _ = normalize_series(
+        values, args.train_ratio, SEQUENCE_LENGTH
+    )
 
     # Keep the last part for testing; do not train on it.
-    split = int(0.8 * len(X))
-    X_train, Y_train = X[:split], Y[:split]
-    X_test, Y_test = X[split:], Y[split:]
+    X_train, Y_train = make_windows(series[:split], SEQUENCE_LENGTH)
+    X_test, Y_test = make_windows(
+        series[split - SEQUENCE_LENGTH:], SEQUENCE_LENGTH
+    )
 
     rnn = SimpleRNN(
         input_size=1,
@@ -178,7 +284,7 @@ def main():
         seed=7,
     )
 
-    epochs = 30
+    epochs = args.epochs
     for epoch in range(epochs):
         # Shuffle training windows each epoch.
         order = np.random.permutation(len(X_train))

@@ -1,0 +1,261 @@
+/* Implementation of timeseries.h. */
+
+#include "timeseries.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_LINE 1024
+
+/*
+ * Resize an array of doubles, exiting if memory runs out.
+ *
+ * Purpose: keep allocation error handling in one place.
+ *
+ * Parameters:
+ *   old   - array to resize, or NULL to allocate a new one
+ *   count - number of elements wanted
+ *
+ * Returns: the resized array, which the caller frees.
+ */
+static double *resize_doubles(double *old, int count)
+{
+    double *values = realloc(old, (size_t)count * sizeof(double));
+
+    if (!values) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    return values;
+}
+
+/*
+ * Parse the last comma-separated field of a line as a finite number.
+ *
+ * Purpose: accept both "value" and "time,value" files.
+ *
+ * Parameters:
+ *   line  - one line of the file, with or without its line ending
+ *   value - receives the number when parsing succeeds
+ *
+ * Returns: 1 on success, 0 if the field is not a finite number.
+ */
+static int parse_last_field(const char *line, double *value)
+{
+    const char *comma = strrchr(line, ',');
+    const char *field = comma ? comma + 1 : line;
+    char *end;
+
+    *value = strtod(field, &end);
+    return end != field && end[strspn(end, " \t\r\n")] == '\0'
+           && isfinite(*value);
+}
+
+/*
+ * Read a time series from a CSV file.
+ *
+ * Purpose: load the observations every network trains and tests on. The
+ * program exits with a message naming the file and line on any error.
+ *
+ * Parameters:
+ *   path  - file to read; see timeseries.h for the format
+ *   count - receives the number of values read
+ *
+ * Returns: the values in file order, which the caller frees.
+ */
+double *timeseries_load(const char *path, int *count)
+{
+    FILE *file = fopen(path, "r");
+    if (!file) {
+        perror(path);
+        exit(EXIT_FAILURE);
+    }
+
+    char line[MAX_LINE];
+    double *values = NULL;
+    int used = 0, capacity = 0, line_number = 0;
+
+    while (fgets(line, sizeof(line), file)) {
+        double value;
+
+        line_number++;
+        if (!strchr(line, '\n') && !feof(file)) {
+            fprintf(stderr, "%s:%d: line too long\n", path, line_number);
+            exit(EXIT_FAILURE);
+        }
+        if (line[strspn(line, " \t\r\n")] == '\0')
+            continue;
+
+        if (!parse_last_field(line, &value)) {
+            if (line_number == 1)
+                continue;                /* header */
+            fprintf(stderr, "%s:%d: not a number\n", path, line_number);
+            exit(EXIT_FAILURE);
+        }
+
+        if (used == TIMESERIES_MAX_VALUES) {
+            fprintf(stderr, "%s: more than %d values\n",
+                    path, TIMESERIES_MAX_VALUES);
+            exit(EXIT_FAILURE);
+        }
+        if (used == capacity) {
+            capacity = capacity ? 2 * capacity : 1024;
+            values = resize_doubles(values, capacity);
+        }
+        values[used++] = value;
+    }
+
+    if (ferror(file)) {
+        fprintf(stderr, "%s: read error\n", path);
+        exit(EXIT_FAILURE);
+    }
+    fclose(file);
+
+    *count = used;
+    return values;
+}
+
+/*
+ * Find where the test part of a series begins.
+ *
+ * Purpose: split a series chronologically into training and test parts.
+ *
+ * Parameters:
+ *   count       - number of values in the series
+ *   train_ratio - fraction used for training, between 0 and 1
+ *
+ * Returns: the index of the first test value.
+ */
+int timeseries_split(int count, double train_ratio)
+{
+    /* The small offset stops 0.9 * 10000 rounding down to 8999. */
+    return (int)(count * train_ratio + 1e-9);
+}
+
+/*
+ * Measure the mean and standard deviation of a series.
+ *
+ * Purpose: normalize data so that files with any unit or range can be
+ * learned. Fit on the training part only, so no test information leaks in.
+ *
+ * Parameters:
+ *   values - series to measure
+ *   count  - number of values, at least 1
+ *
+ * Returns: the scaler. A constant series gets std = 1 to avoid dividing by 0.
+ */
+Scaler scaler_fit(const double *values, int count)
+{
+    double sum = 0.0, squares = 0.0;
+    Scaler scaler;
+
+    for (int i = 0; i < count; i++)
+        sum += values[i];
+    scaler.mean = sum / count;
+
+    for (int i = 0; i < count; i++)
+        squares += (values[i] - scaler.mean) * (values[i] - scaler.mean);
+    scaler.std = sqrt(squares / count);
+
+    if (scaler.std == 0.0)
+        scaler.std = 1.0;
+    return scaler;
+}
+
+/*
+ * Normalize a series in place.
+ *
+ * Purpose: convert raw values to the scale the network is trained on.
+ *
+ * Parameters:
+ *   scaler - mean and std from scaler_fit
+ *   values - series to overwrite with normalized values
+ *   count  - number of values
+ */
+void scaler_apply(const Scaler *scaler, double *values, int count)
+{
+    for (int i = 0; i < count; i++)
+        values[i] = (values[i] - scaler->mean) / scaler->std;
+}
+
+/*
+ * Convert one normalized value back to the original scale.
+ *
+ * Purpose: report targets and predictions in the units of the data file.
+ *
+ * Parameters:
+ *   scaler - mean and std that were used to normalize
+ *   value  - normalized value
+ *
+ * Returns: the value in original units.
+ */
+double scaler_restore(const Scaler *scaler, double value)
+{
+    return value * scaler->std + scaler->mean;
+}
+
+/*
+ * Load a series and turn it into classification samples.
+ *
+ * Purpose: feedforward networks have no memory, so they are shown a sliding
+ * window of recent changes and asked about the next one. Changes are divided
+ * by their training RMS but not shifted, so their sign keeps its meaning.
+ * Exits if the file cannot provide both training and test samples.
+ *
+ * Parameters:
+ *   set         - receives the samples; release with change_set_free
+ *   path        - CSV file to read
+ *   window      - number of past changes in one input, at least 1
+ *   train_ratio - fraction of the series used for training
+ */
+void change_set_load(ChangeSet *set, const char *path, int window,
+                     double train_ratio)
+{
+    int count;
+    double *values = timeseries_load(path, &count);
+    int split = timeseries_split(count, train_ratio);
+
+    /* A sample's target is the change that ends at index s + window + 1. */
+    set->window = window;
+    set->sample_count = count - window - 1;
+    set->train_count = split - window - 1;
+
+    if (set->train_count < 1 || set->sample_count <= set->train_count) {
+        fprintf(stderr,
+                "%s: %d values is too few for window %d and train ratio %g\n",
+                path, count, window, train_ratio);
+        exit(EXIT_FAILURE);
+    }
+
+    set->changes = resize_doubles(NULL, count - 1);
+    for (int i = 0; i < count - 1; i++)
+        set->changes[i] = values[i + 1] - values[i];
+
+    double squares = 0.0;
+    for (int i = 0; i < split - 1; i++)
+        squares += set->changes[i] * set->changes[i];
+    set->scale = sqrt(squares / (split - 1));
+    if (set->scale == 0.0)
+        set->scale = 1.0;
+
+    for (int i = 0; i < count - 1; i++)
+        set->changes[i] /= set->scale;
+
+    free(values);
+}
+
+/*
+ * Release the memory of a change set.
+ *
+ * Purpose: pair with change_set_load.
+ *
+ * Parameters:
+ *   set - set to release
+ */
+void change_set_free(ChangeSet *set)
+{
+    free(set->changes);
+    set->changes = NULL;
+}
