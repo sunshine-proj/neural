@@ -1,11 +1,12 @@
 """
 Deep neural network implemented with NumPy.
 
-An N-4-6-4-2 network with ReLU hidden layers and sigmoid outputs, trained
+An N-4-6-4-M network with ReLU hidden layers and sigmoid outputs, trained
 with mini-batch gradient descent on a binary cross-entropy loss.
 
-Without --data, N = 2: output 1 learns XOR and output 2 learns AND. With
---data it classifies a time series: from the last N changes of the series
+Without --data, N = 2: output 1 learns XOR and output 2 learns AND (M = 2).
+With --logic it learns the truth table in a file (M = 1, see common/logic.py).
+With --data (M = 2) it classifies a time series: from the last N changes of the series
 (N = --window) it predicts whether the next value will rise (output 1), fall
 (output 2) or stay about the same (neither). "About the same" is a change no
 larger than the smallest third of the training changes. See
@@ -14,6 +15,7 @@ common/timeseries.py for the file format.
 Run:
     python dnn.py
     python dnn.py --seed 7
+    python dnn.py --logic ../data/or.csv
     python dnn.py --data ../data/timeseries.csv --window 10 --epochs 30
 """
 
@@ -26,6 +28,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common.cli import positive_int  # noqa: E402
+from common.logic import load_logic  # noqa: E402
 from common.timeseries import load_change_windows  # noqa: E402
 
 DEFAULT_WINDOW = 10
@@ -382,40 +385,37 @@ class DeepNeuralNetwork:
 # XOR EXAMPLE
 # =================================================
 
-def run_xor():
+def run_logic(logic_path):
     """
-    Train on XOR and AND and print the predictions.
+    Train on logic data and print the predictions.
 
-    Purpose: default demonstration.
+    Purpose: the mode used without --data; the built-in data is XOR and AND.
+
+    Args:
+        logic_path: truth table file, or None
     """
 
-    # Architecture: 2 -> 4 -> 6 -> 4 -> 2
+    if logic_path:
+        inputs, targets = load_logic(logic_path)
+        X, Y = inputs.T, targets.reshape(1, -1)
+    else:
+        # Built-in data, one sample per column.
+        # Output 1 = XOR, output 2 = AND
+        X = np.array([
+            [0, 0, 1, 1],
+            [0, 1, 0, 1]
+        ], dtype=float)
 
+        Y = np.array([
+            [0, 1, 1, 0],
+            [0, 0, 0, 1]
+        ], dtype=float)
+
+    # Architecture: 2 -> 4 -> 6 -> 4 -> number of outputs
     network = DeepNeuralNetwork(
-        layer_sizes=[2, 4, 6, 4, 2],
+        layer_sizes=[2, 4, 6, 4, len(Y)],
         learning_rate=0.01
     )
-
-    # XOR training dataset
-    #
-    # Input:
-    # 0 0
-    # 0 1
-    # 1 0
-    # 1 1
-    #
-    # Output 1 = XOR
-    # Output 2 = AND
-
-    X = np.array([
-        [0, 0, 1, 1],
-        [0, 1, 0, 1]
-    ], dtype=float)
-
-    Y = np.array([
-        [0, 1, 1, 0],
-        [0, 0, 0, 1]
-    ], dtype=float)
 
     # Train network
 
@@ -534,7 +534,9 @@ def parse_arguments():
         description="Deep network: XOR/AND or time-series classifier."
     )
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--data", type=Path, help="CSV time series")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--data", type=Path, help="CSV time series")
+    source.add_argument("--logic", type=Path, help="truth table to learn")
     parser.add_argument("--window", type=positive_int)
     parser.add_argument("--epochs", type=positive_int)
     parser.add_argument("--train-ratio", type=float)
@@ -566,7 +568,7 @@ def main():
     if args.data:
         run_series(args)
     else:
-        run_xor()
+        run_logic(args.logic)
 
 
 if __name__ == "__main__":

@@ -5,14 +5,17 @@
  * C counterpart of xor_2_2_1.py:
  *     2 inputs -> 2 hidden sigmoid neurons -> 1 sigmoid output
  *
- * Trained with full-batch gradient descent on a binary cross-entropy loss.
+ * Trained with full-batch gradient descent on a binary cross-entropy loss. It
+ * learns XOR, or a truth table given with --logic (see ../common/logic.h).
  *
- * Build:
- *     gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c -o xor_2_2_1 -lm
+ * Build (from this folder):
+ *     gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c ../common/logic.c \
+ *         ../common/cli.c -o xor_2_2_1 -lm
  *
  * Run:
  *     ./xor_2_2_1
  *     ./xor_2_2_1 --seed 3      (different initial weights)
+ *     ./xor_2_2_1 --logic ../data/and.csv
  */
 
 #include <math.h>
@@ -20,8 +23,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SAMPLES 4
-#define INPUTS 2
+#include "../common/cli.h"
+#include "../common/logic.h"
+
+#define INPUTS LOGIC_INPUTS
 #define HIDDEN 2
 #define LEARNING_RATE 1.0
 #define EPOCHS 30000
@@ -34,6 +39,16 @@ typedef struct {
     double b2;
 } Network;
 
+/*
+ * Logistic sigmoid, clipped to avoid overflow.
+ *
+ * Purpose: activation of all neurons.
+ *
+ * Parameters:
+ *   z - weighted sum
+ *
+ * Returns: a value between 0 and 1.
+ */
 static double sigmoid(double z)
 {
     if (z < -500.0)
@@ -43,13 +58,25 @@ static double sigmoid(double z)
     return 1.0 / (1.0 + exp(-z));
 }
 
-/* Uniform value in (0, 1). */
+/*
+ * Draw a uniform random number.
+ *
+ * Purpose: source of randomness for randn.
+ *
+ * Returns: a value strictly between 0 and 1.
+ */
 static double uniform(void)
 {
     return (rand() + 1.0) / (RAND_MAX + 2.0);
 }
 
-/* Standard normal value (Box-Muller transform). */
+/*
+ * Draw a standard normal number (Box-Muller).
+ *
+ * Purpose: initialize weights.
+ *
+ * Returns: a sample with mean 0 and variance 1.
+ */
 static double randn(void)
 {
     const double two_pi = 6.283185307179586;
@@ -58,7 +85,14 @@ static double randn(void)
     return radius * cos(two_pi * uniform());
 }
 
-/* Normally distributed weights, zero biases. */
+/*
+ * Set random weights and zero biases.
+ *
+ * Purpose: prepare the network before training.
+ *
+ * Parameters:
+ *   net - network to initialize
+ */
 static void network_init(Network *net)
 {
     memset(net, 0, sizeof(*net));
@@ -70,7 +104,18 @@ static void network_init(Network *net)
         net->W2[j] = randn();
 }
 
-/* Return the output for one sample and store the hidden activations. */
+/*
+ * Forward propagation for one sample.
+ *
+ * Purpose: compute the output.
+ *
+ * Parameters:
+ *   net - the network
+ *   x   - the input values
+ *   a1  - receives the hidden activations
+ *
+ * Returns: the output probability.
+ */
 static double forward(const Network *net, const double *x, double *a1)
 {
     double z2 = 0.0;
@@ -86,9 +131,18 @@ static double forward(const Network *net, const double *x, double *a1)
     return sigmoid(z2 + net->b2);
 }
 
-/* One full-batch update. Returns the loss measured before the update. */
-static double train_epoch(Network *net, double X[SAMPLES][INPUTS],
-                          const double *y)
+/*
+ * One full-batch gradient descent update.
+ *
+ * Purpose: learn from all rows once.
+ *
+ * Parameters:
+ *   net   - network to update
+ *   table - truth table to learn
+ *
+ * Returns: the loss measured before the update.
+ */
+static double train_epoch(Network *net, const LogicTable *table)
 {
     const double eps = 1e-12;
     Network grad;
@@ -96,16 +150,18 @@ static double train_epoch(Network *net, double X[SAMPLES][INPUTS],
 
     memset(&grad, 0, sizeof(grad));
 
-    for (int s = 0; s < SAMPLES; s++) {
+    for (int s = 0; s < table->count; s++) {
+        const double *x = table->inputs[s];
+        double y = table->targets[s];
         double a1[HIDDEN];
-        double a2 = forward(net, X[s], a1);
+        double a2 = forward(net, x, a1);
 
         /* Binary cross-entropy, clipped for numerical safety */
         double p = a2 < eps ? eps : (a2 > 1.0 - eps ? 1.0 - eps : a2);
-        loss -= y[s] * log(p) + (1.0 - y[s]) * log(1.0 - p);
+        loss -= y * log(p) + (1.0 - y) * log(1.0 - p);
 
         /* Backpropagation for sigmoid output + cross-entropy */
-        double dz2 = a2 - y[s];
+        double dz2 = a2 - y;
 
         grad.b2 += dz2;
         for (int j = 0; j < HIDDEN; j++) {
@@ -114,53 +170,74 @@ static double train_epoch(Network *net, double X[SAMPLES][INPUTS],
             grad.W2[j] += dz2 * a1[j];
             grad.b1[j] += dz1;
             for (int i = 0; i < INPUTS; i++)
-                grad.W1[j][i] += dz1 * X[s][i];
+                grad.W1[j][i] += dz1 * x[i];
         }
     }
 
     /* Gradient descent with the gradients averaged over the samples */
     for (int j = 0; j < HIDDEN; j++) {
-        net->W2[j] -= LEARNING_RATE * (grad.W2[j] / SAMPLES);
-        net->b1[j] -= LEARNING_RATE * (grad.b1[j] / SAMPLES);
+        net->W2[j] -= LEARNING_RATE * (grad.W2[j] / table->count);
+        net->b1[j] -= LEARNING_RATE * (grad.b1[j] / table->count);
         for (int i = 0; i < INPUTS; i++)
-            net->W1[j][i] -= LEARNING_RATE * (grad.W1[j][i] / SAMPLES);
+            net->W1[j][i] -= LEARNING_RATE * (grad.W1[j][i] / table->count);
     }
-    net->b2 -= LEARNING_RATE * (grad.b2 / SAMPLES);
+    net->b2 -= LEARNING_RATE * (grad.b2 / table->count);
 
-    return loss / SAMPLES;
+    return loss / table->count;
 }
 
-static void train(Network *net, double X[SAMPLES][INPUTS], const double *y)
+/*
+ * Train for EPOCHS epochs and print progress.
+ *
+ * Purpose: fit the network to the table.
+ *
+ * Parameters:
+ *   net   - network to train
+ *   table - truth table to learn
+ */
+static void train(Network *net, const LogicTable *table)
 {
     for (int epoch = 1; epoch <= EPOCHS; epoch++) {
-        double loss = train_epoch(net, X, y);
+        double loss = train_epoch(net, table);
 
         if (epoch % PRINT_EVERY == 0)
             printf("Epoch %5d | loss = %.6f\n", epoch, loss);
     }
 }
 
-static void print_results(const Network *net, double X[SAMPLES][INPUTS],
-                          const double *y)
+/*
+ * Print predictions, accuracy and parameters.
+ *
+ * Purpose: show what was learned.
+ *
+ * Parameters:
+ *   net   - trained network
+ *   table - truth table to compare with
+ *   title - heading of the result table
+ */
+static void print_results(const Network *net, const LogicTable *table,
+                          const char *title)
 {
     int correct = 0;
 
-    printf("\nXOR results\n");
+    printf("\n%s\n", title);
     printf("X1  X2  Target  Probability  Prediction\n");
     printf("----------------------------------------\n");
 
-    for (int s = 0; s < SAMPLES; s++) {
+    for (int s = 0; s < table->count; s++) {
+        const double *x = table->inputs[s];
+        int target = (int)table->targets[s];
         double a1[HIDDEN];
-        double probability = forward(net, X[s], a1);
+        double probability = forward(net, x, a1);
         int prediction = probability >= 0.5;
 
-        correct += prediction == (int)y[s];
+        correct += prediction == target;
         printf("%d   %d     %d       %.4f         %d\n",
-               (int)X[s][0], (int)X[s][1], (int)y[s],
+               (int)x[0], (int)x[1], target,
                probability, prediction);
     }
 
-    printf("\nTraining accuracy: %.1f%%\n", 100.0 * correct / SAMPLES);
+    printf("\nTraining accuracy: %.1f%%\n", 100.0 * correct / table->count);
 
     printf("\nLearned parameters:\n");
     printf("W1 =\n [[% .8f % .8f]\n  [% .8f % .8f]]\n",
@@ -170,34 +247,54 @@ static void print_results(const Network *net, double X[SAMPLES][INPUTS],
     printf("b2 =\n [[% .8f]]\n", net->b2);
 }
 
+/*
+ * Train on a truth table and print the results.
+ *
+ * Purpose: program entry point.
+ *
+ * Parameters:
+ *   argc - number of arguments
+ *   argv - the arguments
+ *
+ * Returns: EXIT_SUCCESS, or EXIT_FAILURE on bad input.
+ */
 int main(int argc, char **argv)
 {
     /* The Python uses seed 7, but C's generator gives different weights for
      * the same number, and with 7 training gets stuck at 50% accuracy. */
     unsigned seed = 42;
+    const char *logic_path = NULL;
 
-    if (argc != 1) {
-        char *end = NULL;
+    for (int a = 1; a < argc; a += 2) {
+        const char *name = argv[a];
+        const char *value = a + 1 < argc ? argv[a + 1] : NULL;
 
-        if (argc == 3 && strcmp(argv[1], "--seed") == 0 && argv[2][0])
-            seed = (unsigned)strtoul(argv[2], &end, 10);
-
-        if (!end || *end) {
-            fprintf(stderr, "Usage: %s [--seed N]\n", argv[0]);
+        if (value && strcmp(name, "--seed") == 0) {
+            seed = (unsigned)cli_number(name, value, 0, 4294967295.0);
+        } else if (value && strcmp(name, "--logic") == 0) {
+            logic_path = value;
+        } else {
+            fprintf(stderr, "Usage: %s [--seed N] [--logic FILE.csv]\n",
+                    argv[0]);
             return EXIT_FAILURE;
         }
     }
 
-    /* One sample per row, with its XOR target */
-    double X[SAMPLES][INPUTS] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
-    const double y[SAMPLES] = {0, 1, 1, 0};
+    /* Built-in training data: the XOR logic gate */
+    LogicTable table = {
+        4,
+        {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
+        {0, 1, 1, 0}
+    };
+    if (logic_path)
+        logic_load(&table, logic_path);
 
     srand(seed);
 
     Network net;
     network_init(&net);
-    train(&net, X, y);
-    print_results(&net, X, y);
+    train(&net, &table);
+    print_results(&net, &table, logic_path ? "Results" : "XOR results");
 
     return EXIT_SUCCESS;
 }

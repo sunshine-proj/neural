@@ -1,9 +1,38 @@
+"""
+Single perceptron implemented with NumPy.
+
+Trained on the AND logic gate, or on a truth table given with --logic (see
+common/logic.py). A single perceptron cannot learn XOR.
+
+Run:
+    python perceptron.py
+    python perceptron.py --logic ../data/or.csv
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from common.logic import load_logic  # noqa: E402
 
 
 class Perceptron:
 
     def __init__(self, input_size, learning_rate=0.1, max_epochs=1000):
+        """
+        Create a perceptron with zero weights.
+
+        Purpose: set up before training.
+
+        Args:
+            input_size: number of inputs
+            learning_rate: update step size
+            max_epochs: most passes over the data
+        """
 
         self.input_size = input_size
         self.learning_rate = learning_rate
@@ -20,6 +49,17 @@ class Perceptron:
     # --------------------------------------------------
 
     def weighted_sum(self, x):
+        """
+        Compute w . x + b.
+
+        Purpose: first stage of the perceptron.
+
+        Args:
+            x: the input values
+
+        Returns:
+            The weighted sum.
+        """
 
         return np.dot(self.weights, x) + self.bias
 
@@ -28,6 +68,17 @@ class Perceptron:
     # --------------------------------------------------
 
     def activation(self, z):
+        """
+        Binary step function.
+
+        Purpose: turn the weighted sum into a class.
+
+        Args:
+            z: weighted sum
+
+        Returns:
+            1 if z is positive, else 0.
+        """
 
         return 1 if z > 0 else 0
 
@@ -36,6 +87,17 @@ class Perceptron:
     # --------------------------------------------------
 
     def predict(self, x):
+        """
+        Classify one input.
+
+        Purpose: use the perceptron.
+
+        Args:
+            x: the input values
+
+        Returns:
+            The class, 0 or 1.
+        """
 
         z = self.weighted_sum(x)
 
@@ -46,6 +108,16 @@ class Perceptron:
     # --------------------------------------------------
 
     def train(self, X, y):
+        """
+        Apply the perceptron learning rule.
+
+        Purpose: adjust weights until every sample is classified correctly or
+        max_epochs is reached.
+
+        Args:
+            X: inputs, shape (samples, inputs)
+            y: expected classes
+        """
 
         for epoch in range(self.max_epochs):
 
@@ -92,6 +164,18 @@ class Perceptron:
     # --------------------------------------------------
 
     def evaluate(self, X, y):
+        """
+        Print predictions and accuracy.
+
+        Purpose: show what was learned.
+
+        Args:
+            X: inputs
+            y: expected classes
+
+        Returns:
+            Accuracy in percent.
+        """
 
         predictions = np.array([
             self.predict(x) for x in X
@@ -111,18 +195,43 @@ class Perceptron:
 # MAIN PROGRAM
 # ======================================================
 
-if __name__ == "__main__":
+def load_samples():
+    """
+    Choose the training data from the command line.
 
-    # Training dataset: AND logic gate
+    Purpose: use the --logic file, or the built-in AND gate.
 
+    Returns:
+        (X, y) integer arrays.
+    """
+
+    parser = argparse.ArgumentParser(description="Train a perceptron.")
+    parser.add_argument("--logic", type=Path, help="truth table to learn")
+    args = parser.parse_args()
+
+    if args.logic:
+        X, y = load_logic(args.logic)
+        return X.astype(int), y.astype(int)
+
+    # Built-in training data: the AND logic gate
     X = np.array([
         [0, 0],
         [0, 1],
         [1, 0],
         [1, 1]
     ])
-
     y = np.array([0, 0, 0, 1])
+    return X, y
+
+
+def main():
+    """
+    Train on a truth table and print the results.
+
+    Purpose: program entry point.
+    """
+
+    X, y = load_samples()
 
     # Create perceptron
     nn = Perceptron(
@@ -140,15 +249,12 @@ if __name__ == "__main__":
     # Test individual predictions
     print("\nIndividual predictions:")
 
-    test_data = [
-        [0, 0],
-        [0, 1],
-        [1, 0],
-        [1, 1]
-    ]
+    for x in X:
 
-    for x in test_data:
+        result = nn.predict(x)
 
-        result = nn.predict(np.array(x))
+        print(f"Input: {x.tolist()} -> Output: {result}")
 
-        print(f"Input: {x} -> Output: {result}")
+
+if __name__ == "__main__":
+    main()

@@ -2,25 +2,28 @@
  * Deep neural network in plain C
  * ==============================
  *
- * C counterpart of dnn.py: an N-4-6-4-2 network with ReLU hidden layers and
+ * C counterpart of dnn.py: an N-4-6-4-M network with ReLU hidden layers and
  * sigmoid outputs, trained with mini-batch gradient descent on a binary
  * cross-entropy loss.
  *
- * Without --data, N = 2: output 1 learns XOR and output 2 learns AND.
+ * Without --data, N = 2: output 1 learns XOR and output 2 learns AND (M = 2).
+ * With --logic it learns the truth table in a file (M = 1, see
+ * ../common/logic.h).
  *
- * With --data it classifies a time series: from the last N changes of the
- * series (N = --window) it predicts whether the next value will rise
+ * With --data (M = 2) it classifies a time series: from the last N changes of
+ * the series (N = --window) it predicts whether the next value will rise
  * (output 1), fall (output 2) or stay about the same (neither). "About the
  * same" is a change no larger than the smallest third of the training
  * changes. See ../common/timeseries.h for the file format.
  *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra dnn.c ../common/timeseries.c \
- *         ../common/cli.c -o dnn -lm
+ *         ../common/logic.c ../common/cli.c -o dnn -lm
  *
  * Run:
  *     ./dnn
  *     ./dnn --seed 7        (different initial weights)
+ *     ./dnn --logic ../data/or.csv
  *     ./dnn --data ../data/timeseries.csv --window 10 --epochs 30
  */
 
@@ -30,18 +33,18 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/logic.h"
 #include "../common/timeseries.h"
 
-#define OUTPUTS 2
+#define OUTPUTS 2         /* most outputs; XOR/AND and time series */
 #define LAYERS 4          /* number of weight layers */
 #define MAX_WINDOW 64     /* widest input layer */
 #define MAX_WIDTH MAX_WINDOW
 
 #define XOR_SAMPLES 4
-#define XOR_INPUTS 2
-#define XOR_EPOCHS 10000
-#define XOR_BATCH_SIZE 4
-#define XOR_LEARNING_RATE 0.01
+#define LOGIC_EPOCHS 10000
+#define LOGIC_BATCH_SIZE 4
+#define LOGIC_LEARNING_RATE 0.01
 
 #define DEFAULT_WINDOW 10
 #define DEFAULT_SERIES_EPOCHS 30
@@ -143,17 +146,18 @@ static double randn(void)
 }
 
 /*
- * Set up an N-4-6-4-2 network with He-initialized weights and zero biases.
+ * Set up an N-4-6-4-M network with He-initialized weights and zero biases.
  *
  * Purpose: prepare a network before training.
  *
  * Parameters:
- *   net    - network to initialize
- *   inputs - number of input values N, at most MAX_WINDOW
+ *   net     - network to initialize
+ *   inputs  - number of input values N, at most MAX_WINDOW
+ *   outputs - number of output values M, at most OUTPUTS
  */
-static void network_init(Network *net, int inputs)
+static void network_init(Network *net, int inputs, int outputs)
 {
-    const int sizes[LAYERS + 1] = {inputs, 4, 6, 4, OUTPUTS};
+    const int sizes[LAYERS + 1] = {inputs, 4, 6, 4, outputs};
 
     memset(net, 0, sizeof(*net));
     memcpy(net->sizes, sizes, sizeof(sizes));
@@ -204,7 +208,7 @@ static void forward(const Network *net, const double *x, Pass *pass)
  * Parameters:
  *   net  - network that produced the pass
  *   pass - values from forward for this sample
- *   y    - OUTPUTS expected values
+ *   y    - one expected value per output
  *   grad - gradients to add to, stored in the layout of a network
  */
 static void backward(const Network *net, const Pass *pass, const double *y,
@@ -213,7 +217,7 @@ static void backward(const Network *net, const Pass *pass, const double *y,
     double delta[MAX_WIDTH];
 
     /* Output error: sigmoid and cross-entropy derivatives combined */
-    for (int j = 0; j < OUTPUTS; j++)
+    for (int j = 0; j < net->sizes[LAYERS]; j++)
         delta[j] = pass->a[LAYERS][j] - y[j];
 
     for (int l = LAYERS - 1; l >= 0; l--) {
@@ -273,7 +277,7 @@ static void update_parameters(Network *net, const Network *grad,
  *   net           - network to update
  *   inputs        - input data; sample s starts at inputs + s * stride
  *   stride        - distance between the starts of consecutive samples
- *   targets       - OUTPUTS expected values per sample
+ *   targets       - one expected value per output per sample
  *   indices       - which samples form the batch
  *   count         - number of indices
  *   learning_rate - step size
@@ -290,7 +294,7 @@ static void train_batch(Network *net, const double *inputs, int stride,
         int sample = indices[s];
 
         forward(net, inputs + sample * stride, &pass);
-        backward(net, &pass, targets + sample * OUTPUTS, &grad);
+        backward(net, &pass, targets + sample * net->sizes[LAYERS], &grad);
     }
     update_parameters(net, &grad, count, learning_rate);
 }
@@ -304,7 +308,7 @@ static void train_batch(Network *net, const double *inputs, int stride,
  *   net     - network to evaluate
  *   inputs  - input data; sample s starts at inputs + s * stride
  *   stride  - distance between the starts of consecutive samples
- *   targets - OUTPUTS expected values per sample
+ *   targets - one expected value per output per sample
  *   count   - number of samples, starting from the first
  *
  * Returns: the mean loss.
@@ -313,15 +317,16 @@ static double calculate_loss(const Network *net, const double *inputs,
                              int stride, const double *targets, int count)
 {
     const double epsilon = 1e-12;
+    int outputs = net->sizes[LAYERS];
     double total = 0.0;
     Pass pass;
 
     for (int s = 0; s < count; s++) {
         forward(net, inputs + s * stride, &pass);
 
-        for (int j = 0; j < OUTPUTS; j++) {
+        for (int j = 0; j < outputs; j++) {
             double p = pass.a[LAYERS][j];
-            double y = targets[s * OUTPUTS + j];
+            double y = targets[s * outputs + j];
 
             if (p < epsilon)
                 p = epsilon;
@@ -330,7 +335,7 @@ static double calculate_loss(const Network *net, const double *inputs,
             total += y * log(p) + (1.0 - y) * log(1.0 - p);
         }
     }
-    return -total / (count * OUTPUTS);
+    return -total / (count * outputs);
 }
 
 /*
@@ -353,78 +358,108 @@ static void shuffle(int *values, int count)
 }
 
 /*
- * Print accuracy over all XOR / AND outputs, then each prediction.
+ * Print numbers as a bracketed list.
  *
- * Purpose: show what the default demonstration learned.
+ * Purpose: format one column of the prediction table.
  *
  * Parameters:
- *   net - trained network
- *   X   - XOR_SAMPLES inputs
- *   Y   - expected outputs
+ *   format - printf format of one value
+ *   values - numbers to print
+ *   count  - how many
  */
-static void evaluate_xor(const Network *net, const double X[][XOR_INPUTS],
-                         const double Y[][OUTPUTS])
+static void print_values(const char *format, const double *values, int count)
 {
-    double predictions[XOR_SAMPLES][OUTPUTS];
-    int correct = 0;
-    Pass pass;
-
-    for (int s = 0; s < XOR_SAMPLES; s++) {
-        forward(net, X[s], &pass);
-
-        for (int j = 0; j < OUTPUTS; j++) {
-            predictions[s][j] = pass.a[LAYERS][j];
-            correct += (predictions[s][j] >= 0.5) == (Y[s][j] >= 0.5);
-        }
+    printf("[");
+    for (int j = 0; j < count; j++) {
+        if (j > 0)
+            printf(" ");
+        printf(format, values[j]);
     }
-
-    printf("\nAccuracy: %.1f %%\n", 100.0 * correct / (XOR_SAMPLES * OUTPUTS));
-
-    printf("\nPredictions:\n");
-    for (int s = 0; s < XOR_SAMPLES; s++)
-        printf("Input: [%.0f %.0f] | Expected: [%.0f %.0f] | "
-               "Predicted: [%.4f %.4f] | Class: [%d %d]\n",
-               X[s][0], X[s][1], Y[s][0], Y[s][1],
-               predictions[s][0], predictions[s][1],
-               predictions[s][0] >= 0.5, predictions[s][1] >= 0.5);
+    printf("]");
 }
 
 /*
- * Train on XOR and AND and print the predictions.
+ * Print accuracy over all outputs, then each prediction.
  *
- * Purpose: the default demonstration when no data file is given.
+ * Purpose: show what was learned.
  *
  * Parameters:
- *   net - network initialized with XOR_INPUTS inputs
+ *   net     - trained network
+ *   inputs  - LOGIC_INPUTS values per row
+ *   targets - one value per output per row
+ *   count   - number of rows
  */
-static void run_xor(Network *net)
+static void evaluate_logic(const Network *net, const double *inputs,
+                           const double *targets, int count)
 {
-    /* One sample per row: inputs, then targets (XOR, AND) */
-    const double X[XOR_SAMPLES][XOR_INPUTS] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
-    const double Y[XOR_SAMPLES][OUTPUTS] = {{0, 0}, {1, 0}, {1, 0}, {0, 1}};
+    int outputs = net->sizes[LAYERS];
+    int correct = 0;
+    Pass pass;
 
-    for (int epoch = 0; epoch < XOR_EPOCHS; epoch++) {
-        int indices[XOR_SAMPLES];
+    for (int s = 0; s < count; s++) {
+        forward(net, inputs + s * LOGIC_INPUTS, &pass);
 
-        for (int s = 0; s < XOR_SAMPLES; s++)
+        for (int j = 0; j < outputs; j++)
+            correct += (pass.a[LAYERS][j] >= 0.5)
+                       == (targets[s * outputs + j] >= 0.5);
+    }
+    printf("\nAccuracy: %.1f %%\n", 100.0 * correct / (count * outputs));
+
+    printf("\nPredictions:\n");
+    for (int s = 0; s < count; s++) {
+        double classes[OUTPUTS];
+
+        forward(net, inputs + s * LOGIC_INPUTS, &pass);
+        for (int j = 0; j < outputs; j++)
+            classes[j] = pass.a[LAYERS][j] >= 0.5;
+
+        printf("Input: ");
+        print_values("%.0f", inputs + s * LOGIC_INPUTS, LOGIC_INPUTS);
+        printf(" | Expected: ");
+        print_values("%.0f", targets + s * outputs, outputs);
+        printf(" | Predicted: ");
+        print_values("%.4f", pass.a[LAYERS], outputs);
+        printf(" | Class: ");
+        print_values("%.0f", classes, outputs);
+        printf("\n");
+    }
+}
+
+/*
+ * Train on logic data and print the predictions.
+ *
+ * Purpose: the mode used without --data.
+ *
+ * Parameters:
+ *   net     - initialized network
+ *   inputs  - LOGIC_INPUTS values per row
+ *   targets - one value per output per row
+ *   count   - number of rows
+ */
+static void run_logic(Network *net, const double *inputs,
+                      const double *targets, int count)
+{
+    for (int epoch = 0; epoch < LOGIC_EPOCHS; epoch++) {
+        int indices[LOGIC_MAX_ROWS];
+
+        for (int s = 0; s < count; s++)
             indices[s] = s;
-        shuffle(indices, XOR_SAMPLES);
+        shuffle(indices, count);
 
-        for (int start = 0; start < XOR_SAMPLES; start += XOR_BATCH_SIZE) {
-            int left = XOR_SAMPLES - start;
+        for (int start = 0; start < count; start += LOGIC_BATCH_SIZE) {
+            int left = count - start;
 
-            train_batch(net, &X[0][0], XOR_INPUTS, &Y[0][0], indices + start,
-                        left < XOR_BATCH_SIZE ? left : XOR_BATCH_SIZE,
-                        XOR_LEARNING_RATE);
+            train_batch(net, inputs, LOGIC_INPUTS, targets, indices + start,
+                        left < LOGIC_BATCH_SIZE ? left : LOGIC_BATCH_SIZE,
+                        LOGIC_LEARNING_RATE);
         }
 
         if (epoch % 500 == 0)
             printf("Epoch: %5d | Loss: %.6f\n", epoch,
-                   calculate_loss(net, &X[0][0], XOR_INPUTS, &Y[0][0],
-                                  XOR_SAMPLES));
+                   calculate_loss(net, inputs, LOGIC_INPUTS, targets, count));
     }
     printf("Training completed.\n");
-    evaluate_xor(net, X, Y);
+    evaluate_logic(net, inputs, targets, count);
 }
 
 /*
@@ -585,7 +620,7 @@ static void run_series(Network *net, const ChangeSet *set, int epochs)
 }
 
 /*
- * Parse the options and run the XOR or the time-series task.
+ * Parse the options and run the logic or the time-series task.
  *
  * Purpose: program entry point.
  *
@@ -599,6 +634,7 @@ int main(int argc, char **argv)
 {
     unsigned seed = 42;
     const char *data_path = NULL;
+    const char *logic_path = NULL;
     int window = DEFAULT_WINDOW, epochs = DEFAULT_SERIES_EPOCHS;
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int series_option = 0;
@@ -609,6 +645,8 @@ int main(int argc, char **argv)
 
         if (value && strcmp(name, "--seed") == 0) {
             seed = (unsigned)cli_number(name, value, 0, 4294967295.0);
+        } else if (value && strcmp(name, "--logic") == 0) {
+            logic_path = value;
         } else if (value && strcmp(name, "--data") == 0) {
             data_path = value;
         } else if (value && strcmp(name, "--window") == 0) {
@@ -623,6 +661,7 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr,
                     "Usage: %s [--seed N]\n"
+                    "          [--logic FILE.csv]\n"
                     "          [--data FILE.csv [--window N] [--epochs N]\n"
                     "           [--train-ratio X]]\n",
                     argv[0]);
@@ -635,12 +674,31 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    if (logic_path && data_path) {
+        fprintf(stderr, "Use either --logic or --data, not both\n");
+        return EXIT_FAILURE;
+    }
+
     srand(seed);
     Network net;
 
     if (!data_path) {
-        network_init(&net, XOR_INPUTS);
-        run_xor(&net);
+        if (logic_path) {
+            LogicTable table;
+
+            logic_load(&table, logic_path);
+            network_init(&net, LOGIC_INPUTS, 1);
+            run_logic(&net, &table.inputs[0][0], table.targets, table.count);
+        } else {
+            /* Built-in data: inputs, and targets (XOR, AND) per row */
+            const double X[XOR_SAMPLES][LOGIC_INPUTS] =
+                {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+            const double Y[XOR_SAMPLES][OUTPUTS] =
+                {{0, 0}, {1, 0}, {1, 0}, {0, 1}};
+
+            network_init(&net, LOGIC_INPUTS, OUTPUTS);
+            run_logic(&net, &X[0][0], &Y[0][0], XOR_SAMPLES);
+        }
         return EXIT_SUCCESS;
     }
 
@@ -649,7 +707,7 @@ int main(int argc, char **argv)
     printf("Data: %s | %d training, %d test samples\n", data_path,
            set.train_count, set.sample_count - set.train_count);
 
-    network_init(&net, window);
+    network_init(&net, window, OUTPUTS);
     run_series(&net, &set, epochs);
 
     change_set_free(&set);

@@ -6,7 +6,8 @@
  * and a mean squared error loss. Hidden layers use the selected activation;
  * the output layer is always sigmoid.
  *
- * Without --data it learns XOR (N = 2, full-batch training).
+ * Without --data it learns XOR, or a truth table given with --logic (see
+ * ../common/logic.h), with N = 2 and full-batch training.
  *
  * With --data it classifies a time series: from the last N changes of the
  * series (N = --window) it predicts whether the next value will rise. See
@@ -14,12 +15,13 @@
  *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra mlp.c ../common/timeseries.c \
- *         ../common/cli.c -o mlp -lm
+ *         ../common/logic.c ../common/cli.c -o mlp -lm
  *
  * Run:
  *     ./mlp
  *     ./mlp --activation tanh          (relu, sigmoid or tanh)
  *     ./mlp --seed 7                   (different initial weights)
+ *     ./mlp --logic ../data/or.csv
  *     ./mlp --data ../data/timeseries.csv --window 10 --epochs 30
  */
 
@@ -29,6 +31,7 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/logic.h"
 #include "../common/timeseries.h"
 
 #define LAYERS 3          /* number of weight layers */
@@ -36,9 +39,7 @@
 #define MAX_WIDTH MAX_WINDOW
 #define LEARNING_RATE 0.1
 
-#define XOR_SAMPLES 4
-#define XOR_INPUTS 2
-#define XOR_EPOCHS 10000
+#define LOGIC_EPOCHS 10000
 
 #define DEFAULT_WINDOW 10
 #define DEFAULT_SERIES_EPOCHS 30
@@ -313,41 +314,46 @@ static double train_batch(MLP *net, const double *inputs, int stride,
 }
 
 /*
- * Train on XOR and print the predictions.
+ * Train on a truth table and print the predictions.
  *
- * Purpose: the default demonstration when no data file is given.
+ * Purpose: the mode used without --data.
  *
  * Parameters:
- *   net - network initialized with XOR_INPUTS inputs
+ *   net   - network initialized with LOGIC_INPUTS inputs
+ *   table - truth table to learn
  */
-static void run_xor(MLP *net)
+static void run_logic(MLP *net, const LogicTable *table)
 {
-    const double X[XOR_SAMPLES][XOR_INPUTS] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
-    const double y[XOR_SAMPLES] = {0, 1, 1, 0};
-    const int indices[XOR_SAMPLES] = {0, 1, 2, 3};
-    double predictions[XOR_SAMPLES];
+    int indices[LOGIC_MAX_ROWS];
+    double predictions[LOGIC_MAX_ROWS];
     Pass pass;
 
-    for (int epoch = 0; epoch < XOR_EPOCHS; epoch++) {
-        double squared_error = train_batch(net, &X[0][0], XOR_INPUTS, y,
-                                           indices, XOR_SAMPLES);
+    for (int s = 0; s < table->count; s++)
+        indices[s] = s;
+
+    for (int epoch = 0; epoch < LOGIC_EPOCHS; epoch++) {
+        double squared_error = train_batch(net, &table->inputs[0][0],
+                                           LOGIC_INPUTS, table->targets,
+                                           indices, table->count);
 
         if (epoch % 1000 == 0)
             printf("Epoch: %5d | Loss: %.6f\n",
-                   epoch, squared_error / XOR_SAMPLES);
+                   epoch, squared_error / table->count);
     }
 
     printf("\nPredictions:\n");
-    for (int s = 0; s < XOR_SAMPLES; s++) {
-        predictions[s] = forward(net, X[s], &pass);
+    for (int s = 0; s < table->count; s++) {
+        const double *x = table->inputs[s];
+
+        predictions[s] = forward(net, x, &pass);
         printf("Input: [%.0f. %.0f.] Expected: %.1f Predicted: %.4f\n",
-               X[s][0], X[s][1], y[s], predictions[s]);
+               x[0], x[1], table->targets[s], predictions[s]);
     }
 
     printf("\nClassification:\n");
-    for (int s = 0; s < XOR_SAMPLES; s++)
+    for (int s = 0; s < table->count; s++)
         printf("%s[%d]%s\n", s == 0 ? "[" : " ", predictions[s] >= 0.5,
-               s == XOR_SAMPLES - 1 ? "]" : "");
+               s == table->count - 1 ? "]" : "");
 }
 
 /*
@@ -476,7 +482,7 @@ static Activation parse_activation(const char *name)
 }
 
 /*
- * Parse the options and run the XOR or the time-series task.
+ * Parse the options and run the logic or the time-series task.
  *
  * Purpose: program entry point.
  *
@@ -491,6 +497,7 @@ int main(int argc, char **argv)
     Activation activation = RELU;
     unsigned seed = 42;
     const char *data_path = NULL;
+    const char *logic_path = NULL;
     int window = DEFAULT_WINDOW, epochs = DEFAULT_SERIES_EPOCHS;
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int series_option = 0;
@@ -503,6 +510,8 @@ int main(int argc, char **argv)
             activation = parse_activation(value);
         } else if (value && strcmp(name, "--seed") == 0) {
             seed = (unsigned)cli_number(name, value, 0, 4294967295.0);
+        } else if (value && strcmp(name, "--logic") == 0) {
+            logic_path = value;
         } else if (value && strcmp(name, "--data") == 0) {
             data_path = value;
         } else if (value && strcmp(name, "--window") == 0) {
@@ -517,6 +526,7 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr,
                     "Usage: %s [--activation relu|sigmoid|tanh] [--seed N]\n"
+                    "          [--logic FILE.csv]\n"
                     "          [--data FILE.csv [--window N] [--epochs N]\n"
                     "           [--train-ratio X]]\n",
                     argv[0]);
@@ -529,12 +539,26 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    if (logic_path && data_path) {
+        fprintf(stderr, "Use either --logic or --data, not both\n");
+        return EXIT_FAILURE;
+    }
+
     srand(seed);
     MLP net;
 
     if (!data_path) {
-        mlp_init(&net, XOR_INPUTS, activation);
-        run_xor(&net);
+        /* Built-in training data: the XOR logic gate */
+        LogicTable table = {
+            4,
+            {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
+            {0, 1, 1, 0}
+        };
+        if (logic_path)
+            logic_load(&table, logic_path);
+
+        mlp_init(&net, LOGIC_INPUTS, activation);
+        run_logic(&net, &table);
         return EXIT_SUCCESS;
     }
 

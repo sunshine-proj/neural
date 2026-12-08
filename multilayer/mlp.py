@@ -2,13 +2,15 @@
 Multilayer perceptron implemented with NumPy.
 
 An N-4-3-1 network trained with gradient descent and a mean squared error
-loss. Without --data it learns XOR. With --data it classifies a time series:
+loss. Without --data it learns XOR, or a truth table given with --logic (see
+common/logic.py). With --data it classifies a time series:
 from the last N changes of the series (N = --window) it predicts whether the
 next value will rise. See common/timeseries.py for the file format.
 
 Run:
     python mlp.py
     python mlp.py --activation tanh --seed 7
+    python mlp.py --logic ../data/or.csv
     python mlp.py --data ../data/timeseries.csv --window 10 --epochs 30
 """
 
@@ -21,6 +23,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common.cli import positive_int  # noqa: E402
+from common.logic import load_logic  # noqa: E402
 from common.timeseries import load_change_windows  # noqa: E402
 
 DEFAULT_WINDOW = 10
@@ -328,31 +331,34 @@ class MLP:
 # XOR EXAMPLE
 # ====================================================
 
-def run_xor(activation):
+def run_logic(activation, logic_path):
     """
-    Train on XOR and print the predictions.
+    Train on a truth table and print the predictions.
 
-    Purpose: default demonstration.
+    Purpose: the mode used without --data; the built-in table is XOR.
 
     Args:
         activation: hidden-layer activation name
+        logic_path: truth table file, or None
     """
 
-    # Input dataset
-    X = np.array([
-        [0, 0],
-        [0, 1],
-        [1, 0],
-        [1, 1]
-    ], dtype=float)
-
-    # Expected output
-    y = np.array([
-        [0],
-        [1],
-        [1],
-        [0]
-    ], dtype=float)
+    if logic_path:
+        X, targets = load_logic(logic_path)
+        y = targets.reshape(-1, 1)
+    else:
+        # Built-in training data: the XOR logic gate
+        X = np.array([
+            [0, 0],
+            [0, 1],
+            [1, 0],
+            [1, 1]
+        ], dtype=float)
+        y = np.array([
+            [0],
+            [1],
+            [1],
+            [0]
+        ], dtype=float)
 
     # Create neural network
     #
@@ -462,7 +468,9 @@ def parse_arguments():
         "--seed", type=int,
         help="random seed (default: random for XOR, 42 with --data)"
     )
-    parser.add_argument("--data", type=Path, help="CSV time series")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--data", type=Path, help="CSV time series")
+    source.add_argument("--logic", type=Path, help="truth table to learn")
     parser.add_argument("--window", type=positive_int)
     parser.add_argument("--epochs", type=positive_int)
     parser.add_argument("--train-ratio", type=float)
@@ -497,7 +505,7 @@ def main():
     if args.data:
         run_series(args)
     else:
-        run_xor(args.activation)
+        run_logic(args.activation, args.logic)
 
 
 if __name__ == "__main__":

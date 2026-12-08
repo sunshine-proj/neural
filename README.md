@@ -37,30 +37,37 @@ starts from the project root.
 
 ```sh
 cd single_perceptron
-gcc -std=c99 -O2 -Wall -Wextra perceptron.c -o perceptron
-./perceptron
+gcc -std=c99 -O2 -Wall -Wextra perceptron.c ../common/logic.c -o perceptron
+./perceptron                           # learn AND
+./perceptron --logic ../data/or.csv
 python perceptron.py
+python perceptron.py --logic ../data/or.csv
 ```
 
 ### 2-2-1 XOR network
 
 ```sh
 cd dual_perceptron
-gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c -o xor_2_2_1 -lm
-./xor_2_2_1
+gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c ../common/logic.c \
+    ../common/cli.c -o xor_2_2_1 -lm
+./xor_2_2_1                           # learn XOR
+./xor_2_2_1 --logic ../data/and.csv
 ./xor_2_2_1 --seed 3                  # different initial weights
 python xor_2_2_1.py
+python xor_2_2_1.py --logic ../data/and.csv
 ```
 
 ### Multilayer perceptron
 
 ```sh
 cd multilayer
-gcc -std=c99 -O2 -Wall -Wextra mlp.c ../common/timeseries.c ../common/cli.c \
-    -o mlp -lm
+gcc -std=c99 -O2 -Wall -Wextra mlp.c ../common/timeseries.c ../common/logic.c \
+    ../common/cli.c -o mlp -lm
 ./mlp                                  # learn XOR
 ./mlp --data ../data/timeseries.csv    # classify a time series
+./mlp --logic ../data/or.csv
 python mlp.py
+python mlp.py --logic ../data/or.csv
 python mlp.py --data ../data/timeseries.csv
 ```
 
@@ -70,30 +77,35 @@ Options (C and Python):
 | --- | --- | --- |
 | `--activation relu\|sigmoid\|tanh` | hidden-layer activation | `relu` |
 | `--seed N` | random seed | 42 (Python XOR: random) |
+| `--logic FILE` | truth table to learn instead of XOR | none |
 | `--data FILE` | time series to classify | none |
 | `--window N` | past changes per input, 1 to 64 | 10 |
 | `--epochs N` | training passes | 30 |
 | `--train-ratio X` | fraction used for training | 0.9 |
 
-`--window`, `--epochs` and `--train-ratio` require `--data`.
+`--window`, `--epochs` and `--train-ratio` require `--data`. `--logic` and
+`--data` cannot be combined.
 
-With ReLU, the XOR demo can get stuck with all outputs at 0.5 for some initial
-weights. Try another `--seed`.
+With ReLU, XOR often fails to train because some initial weights get stuck. Use
+`--activation tanh`, or try another `--seed`.
 
 ### Deep network
 
 ```sh
 cd deep_nn
-gcc -std=c99 -O2 -Wall -Wextra dnn.c ../common/timeseries.c ../common/cli.c \
-    -o dnn -lm
+gcc -std=c99 -O2 -Wall -Wextra dnn.c ../common/timeseries.c ../common/logic.c \
+    ../common/cli.c -o dnn -lm
 ./dnn                                  # learn XOR and AND
 ./dnn --data ../data/timeseries.csv    # classify a time series
+./dnn --logic ../data/or.csv
 python dnn.py
+python dnn.py --logic ../data/or.csv
 python dnn.py --data ../data/timeseries.csv
 ```
 
-Options (C and Python): `--seed`, `--data`, `--window`, `--epochs` and
-`--train-ratio`, as for the multilayer perceptron.
+Options (C and Python): `--seed`, `--logic`, `--data`, `--window`, `--epochs`
+and `--train-ratio`, as for the multilayer perceptron. With `--logic` the
+network has one output instead of two.
 
 ### Vanilla RNN
 
@@ -195,6 +207,24 @@ input window.
 - **Classifiers** (multilayer and deep network) look at the changes between
   neighbouring values and report test accuracy next to the accuracy of always
   guessing the most common class.
+
+## Logic gate files
+
+`data/and.csv`, `data/or.csv` and `data/xor.csv` hold the complete truth table
+of each gate: two inputs and the expected output.
+
+```
+x1,x2,target
+0,0,0
+0,1,1
+```
+
+AND and OR are linearly separable, so a single perceptron can learn them. XOR
+is not, and needs a network with a hidden layer.
+
+The perceptron, 2-2-1, multilayer and deep networks read them with `--logic`.
+Do not pass them to `--data`, which expects a time series. You can write your
+own table in the same format, with every field 0 or 1.
 
 ## Contributing
 

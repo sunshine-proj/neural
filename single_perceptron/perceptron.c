@@ -3,24 +3,30 @@
  * ============================
  *
  * C counterpart of perceptron.py: a perceptron with a binary step activation,
- * trained on the AND logic gate.
+ * trained on the AND logic gate, or on a truth table given with --logic (see
+ * ../common/logic.h). A single perceptron cannot learn XOR.
  *
  *     z = w . x + b
  *     prediction = 1 if z > 0 else 0
  *     w += learning_rate * (target - prediction) * x
  *     b += learning_rate * (target - prediction)
  *
- * Build:
- *     gcc -std=c99 -O2 -Wall -Wextra perceptron.c -o perceptron
+ * Build (from this folder):
+ *     gcc -std=c99 -O2 -Wall -Wextra perceptron.c ../common/logic.c \
+ *         -o perceptron
  *
  * Run:
  *     ./perceptron
+ *     ./perceptron --logic ../data/or.csv
  */
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-#define INPUT_SIZE 2
-#define SAMPLE_COUNT 4
+#include "../common/logic.h"
+
+#define INPUT_SIZE LOGIC_INPUTS
 #define LEARNING_RATE 0.1
 #define MAX_EPOCHS 1000
 
@@ -29,8 +35,18 @@ typedef struct {
     double bias;
 } Perceptron;
 
-/* 1. Weighted sum */
-static double weighted_sum(const Perceptron *p, const int *x)
+/*
+ * Compute w . x + b.
+ *
+ * Purpose: first stage of the perceptron.
+ *
+ * Parameters:
+ *   p - the perceptron
+ *   x - the input values
+ *
+ * Returns: the weighted sum.
+ */
+static double weighted_sum(const Perceptron *p, const double *x)
 {
     double sum = 0.0;
 
@@ -39,31 +55,60 @@ static double weighted_sum(const Perceptron *p, const int *x)
     return sum + p->bias;
 }
 
-/* 2. Activation function (binary step) */
+/*
+ * Binary step function.
+ *
+ * Purpose: turn the weighted sum into a class.
+ *
+ * Parameters:
+ *   z - weighted sum
+ *
+ * Returns: 1 if z is positive, else 0.
+ */
 static int activation(double z)
 {
     return z > 0 ? 1 : 0;
 }
 
-/* 3. Prediction */
-static int predict(const Perceptron *p, const int *x)
+/*
+ * Classify one input.
+ *
+ * Purpose: use the perceptron.
+ *
+ * Parameters:
+ *   p - the perceptron
+ *   x - the input values
+ *
+ * Returns: the class, 0 or 1.
+ */
+static int predict(const Perceptron *p, const double *x)
 {
     return activation(weighted_sum(p, x));
 }
 
-/* 4. Training algorithm */
-static void train(Perceptron *p, int X[][INPUT_SIZE], const int *y)
+/*
+ * Apply the perceptron learning rule.
+ *
+ * Purpose: adjust weights until every row is classified correctly or
+ * MAX_EPOCHS is reached.
+ *
+ * Parameters:
+ *   p     - perceptron to train
+ *   table - truth table to learn
+ */
+static void train(Perceptron *p, const LogicTable *table)
 {
     int epoch;
 
     for (epoch = 1; epoch <= MAX_EPOCHS; epoch++) {
         int total_errors = 0;
 
-        for (int s = 0; s < SAMPLE_COUNT; s++) {
-            int error = y[s] - predict(p, X[s]);
+        for (int s = 0; s < table->count; s++) {
+            const double *x = table->inputs[s];
+            int error = (int)table->targets[s] - predict(p, x);
 
             for (int i = 0; i < INPUT_SIZE; i++)
-                p->weights[i] += LEARNING_RATE * error * X[s][i];
+                p->weights[i] += LEARNING_RATE * error * x[i];
             p->bias += LEARNING_RATE * error;
 
             if (error != 0)
@@ -84,51 +129,87 @@ static void train(Perceptron *p, int X[][INPUT_SIZE], const int *y)
     printf("Final bias: %g\n", p->bias);
 }
 
-static void print_labels(const char *title, const int *values)
+/*
+ * Print a list of classes on one line.
+ *
+ * Purpose: show expected and predicted values.
+ *
+ * Parameters:
+ *   title  - text before the list
+ *   values - classes
+ *   count  - number of classes
+ */
+static void print_labels(const char *title, const int *values, int count)
 {
     printf("%s[", title);
-    for (int s = 0; s < SAMPLE_COUNT; s++)
+    for (int s = 0; s < count; s++)
         printf("%s%d", s ? " " : "", values[s]);
     printf("]\n");
 }
 
-/* 5. Evaluation */
-static void evaluate(const Perceptron *p, int X[][INPUT_SIZE], const int *y)
+/*
+ * Print predictions and accuracy.
+ *
+ * Purpose: show what was learned.
+ *
+ * Parameters:
+ *   p     - trained perceptron
+ *   table - truth table to compare with
+ */
+static void evaluate(const Perceptron *p, const LogicTable *table)
 {
-    int predictions[SAMPLE_COUNT];
+    int expected[LOGIC_MAX_ROWS], predictions[LOGIC_MAX_ROWS];
     int correct = 0;
 
-    for (int s = 0; s < SAMPLE_COUNT; s++) {
-        predictions[s] = predict(p, X[s]);
-        correct += predictions[s] == y[s];
+    for (int s = 0; s < table->count; s++) {
+        expected[s] = (int)table->targets[s];
+        predictions[s] = predict(p, table->inputs[s]);
+        correct += predictions[s] == expected[s];
     }
 
     printf("\nEvaluation:\n");
-    print_labels("Expected:   ", y);
-    print_labels("Predicted:  ", predictions);
-    printf("Accuracy:  %.2f%%\n", 100.0 * correct / SAMPLE_COUNT);
+    print_labels("Expected:   ", expected, table->count);
+    print_labels("Predicted:  ", predictions, table->count);
+    printf("Accuracy:  %.2f%%\n", 100.0 * correct / table->count);
 }
 
-int main(void)
+/*
+ * Train on a truth table and print the results.
+ *
+ * Purpose: program entry point.
+ *
+ * Parameters:
+ *   argc - number of arguments
+ *   argv - the arguments
+ *
+ * Returns: EXIT_SUCCESS, or EXIT_FAILURE on bad input.
+ */
+int main(int argc, char **argv)
 {
-    /* Training dataset: AND logic gate */
-    int X[SAMPLE_COUNT][INPUT_SIZE] = {
-        {0, 0},
-        {0, 1},
-        {1, 0},
-        {1, 1}
+    /* Built-in training data: the AND logic gate */
+    LogicTable table = {
+        4,
+        {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
+        {0, 0, 0, 1}
     };
-    const int y[SAMPLE_COUNT] = {0, 0, 0, 1};
+
+    if (argc == 3 && strcmp(argv[1], "--logic") == 0) {
+        logic_load(&table, argv[2]);
+    } else if (argc != 1) {
+        fprintf(stderr, "Usage: %s [--logic FILE.csv]\n", argv[0]);
+        return EXIT_FAILURE;
+    }
 
     Perceptron p = {{0.0}, 0.0};   /* weights and bias start at zero */
 
-    train(&p, X, y);
-    evaluate(&p, X, y);
+    train(&p, &table);
+    evaluate(&p, &table);
 
     printf("\nIndividual predictions:\n");
-    for (int s = 0; s < SAMPLE_COUNT; s++)
-        printf("Input: [%d, %d] -> Output: %d\n",
-               X[s][0], X[s][1], predict(&p, X[s]));
+    for (int s = 0; s < table.count; s++)
+        printf("Input: [%.0f, %.0f] -> Output: %d\n",
+               table.inputs[s][0], table.inputs[s][1],
+               predict(&p, table.inputs[s]));
 
-    return 0;
+    return EXIT_SUCCESS;
 }

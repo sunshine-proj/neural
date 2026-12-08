@@ -5,24 +5,57 @@ A 2-2-1 feedforward neural network that learns XOR.
 Architecture:
     2 inputs -> 2 hidden sigmoid neurons -> 1 sigmoid output
 
+It learns XOR, or a truth table given with --logic (see common/logic.py).
+
 Dependencies:
     python -m pip install numpy
 
 Run:
     python xor_2_2_1.py
+    python xor_2_2_1.py --seed 3
+    python xor_2_2_1.py --logic ../data/and.csv
 """
+
+import argparse
+import sys
+from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from common.logic import load_logic  # noqa: E402
+
 
 def sigmoid(z):
-    """Numerically stable sigmoid activation."""
+    """
+    Numerically stable sigmoid.
+
+    Purpose: activation of all neurons.
+
+    Args:
+        z: weighted sums
+
+    Returns:
+        Values between 0 and 1.
+    """
+
     z = np.clip(z, -500, 500)
     return 1.0 / (1.0 + np.exp(-z))
 
 
 class XORNetwork:
     def __init__(self, learning_rate=1.0, seed=7):
+        """
+        Create the network with random weights.
+
+        Purpose: set up before training.
+
+        Args:
+            learning_rate: gradient descent step size
+            seed: random seed
+        """
+
         self.learning_rate = learning_rate
         rng = np.random.default_rng(seed)
 
@@ -35,7 +68,18 @@ class XORNetwork:
         self.b2 = np.zeros((1, 1))
 
     def forward(self, X):
-        """Calculate predictions; X has shape (2, number_of_samples)."""
+        """
+        Forward propagation.
+
+        Purpose: compute outputs and keep values for backpropagation.
+
+        Args:
+            X: inputs, shape (2, samples)
+
+        Returns:
+            Output probabilities, shape (1, samples).
+        """
+
         self.Z1 = self.W1 @ X + self.b1
         self.A1 = sigmoid(self.Z1)
 
@@ -45,13 +89,37 @@ class XORNetwork:
 
     @staticmethod
     def binary_cross_entropy(y_true, y_pred):
-        """Mean binary cross-entropy, with clipping for numerical safety."""
+        """
+        Mean binary cross-entropy.
+
+        Purpose: measure prediction quality.
+
+        Args:
+            y_true: expected outputs
+            y_pred: network outputs
+
+        Returns:
+            The mean loss.
+        """
+
         eps = 1e-12
         p = np.clip(y_pred, eps, 1.0 - eps)
         return -np.mean(y_true * np.log(p) +
                         (1.0 - y_true) * np.log(1.0 - p))
 
     def train(self, X, Y, epochs=30000, print_every=5000):
+        """
+        Full-batch gradient descent.
+
+        Purpose: fit the network to the samples.
+
+        Args:
+            X: inputs, shape (2, samples)
+            Y: targets, shape (1, samples)
+            epochs: number of updates
+            print_every: report interval, 0 for none
+        """
+
         number_of_samples = X.shape[1]
 
         for epoch in range(1, epochs + 1):
@@ -79,13 +147,48 @@ class XORNetwork:
                 print(f"Epoch {epoch:5d} | loss = {loss:.6f}")
 
     def predict(self, X):
-        """Return probabilities and thresholded binary predictions."""
+        """
+        Compute probabilities and classes.
+
+        Purpose: use the trained network.
+
+        Args:
+            X: inputs, shape (2, samples)
+
+        Returns:
+            (probabilities, classes).
+        """
+
         probabilities = self.forward(X)
         classes = (probabilities >= 0.5).astype(int)
         return probabilities, classes
 
 
+def parse_arguments():
+    """
+    Read the command-line options.
+
+    Purpose: choose the seed and data.
+
+    Returns:
+        The parsed options.
+    """
+
+    parser = argparse.ArgumentParser(description="Train a 2-2-1 network.")
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--logic", type=Path, help="truth table to learn")
+    return parser.parse_args()
+
+
 def main():
+    """
+    Train on a truth table and print the results.
+
+    Purpose: program entry point.
+    """
+
+    args = parse_arguments()
+
     # Each column is one training example: (0,0), (0,1), (1,0), (1,1).
     X = np.array([
         [0.0, 0.0, 1.0, 1.0],
@@ -94,13 +197,19 @@ def main():
 
     # XOR targets in the same sample order.
     Y = np.array([[0.0, 1.0, 1.0, 0.0]])
+    title = "XOR results"
 
-    network = XORNetwork(learning_rate=1.0, seed=7)
+    if args.logic:
+        inputs, targets = load_logic(args.logic)
+        X, Y = inputs.T, targets.reshape(1, -1)
+        title = "Results"
+
+    network = XORNetwork(learning_rate=1.0, seed=args.seed)
     network.train(X, Y, epochs=30000, print_every=5000)
 
     probabilities, predictions = network.predict(X)
 
-    print("\nXOR results")
+    print(f"\n{title}")
     print("X1  X2  Target  Probability  Prediction")
     print("----------------------------------------")
     for i in range(X.shape[1]):
