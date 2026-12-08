@@ -8,6 +8,11 @@ data/timeseries.csv, see common/timeseries.py). Values are normalized with
 the training mean and standard deviation, so the MSE shown is in normalized
 units and predictions are in the file's units.
 
+The learned parameters and test predictions are saved in the results folder
+(see common/results.py). --predict runs the models on a new series, and --load
+uses saved parameters instead of training. The parameter files differ from
+those of lstm_gru.c, because PyTorch arranges its weights differently.
+
 Requirements:
     pip install torch numpy matplotlib
 
@@ -18,6 +23,8 @@ Examples:
 
     python lstm_gru.py --model both --hidden-size 32 --sequence-length 50 --epochs 100
     python lstm_gru.py --data other.csv --train-ratio 0.8
+    python lstm_gru.py --load ../results/gru_py_timeseries_params.txt \\
+        --predict ../data/timeseries.csv
 
 Input shape:
     (batch_size, sequence_length, input_features)
@@ -40,12 +47,21 @@ from torch.utils.data import DataLoader, TensorDataset
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common.cli import positive_int  # noqa: E402
+from common import results  # noqa: E402
+from common.cli import (  # noqa: E402
+    add_model_options,
+    check_load_options,
+    positive_int,
+)
 from common.timeseries import (  # noqa: E402
     DEFAULT_DATA_FILE,
+    load_new_series,
     load_series,
     normalize_series,
+    save_series_predictions,
 )
+
+MAX_HIDDEN_SIZE = 1024
 
 
 def set_seed(seed: int = 42) -> None:
@@ -224,7 +240,7 @@ def train_one_model(
         sequence_length: input length
 
     Returns:
-        The trained model.
+        (model, mean, std, run name).
     """
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -317,12 +333,137 @@ def train_one_model(
             f"prediction = {predicted.item() * std + mean: .4f}"
         )
 
-    return model
+    run = results.run_name(model_type, data_path)
+    print()
+    save_params(model, sequence_length, mean, std, run)
+    save_series_predictions(
+        results.predictions_path(run), series, split,
+        predict_series(model, series, sequence_length, split, len(series)),
+        mean, std
+    )
+
+    return model, mean, std, run
+
+
+def predict_series(model, series, sequence_length, first, stop):
+    """
+    Predict a range of positions of a series.
+
+    Purpose: each value is predicted from the window before it.
+
+    Args:
+        model: trained model
+        series: normalized 1-D array
+        sequence_length: input length
+        first: first position to predict, at least sequence_length
+        stop: one past the last position, at most len(series) + 1
+
+    Returns:
+        1-D array of normalized predictions.
+    """
+
+    series = series.astype(np.float32)
+    windows = np.stack(
+        [series[t - sequence_length:t] for t in range(first, stop)]
+    )
+    device = next(model.parameters()).device
+
+    model.eval()
+    with torch.no_grad():
+        predictions = [
+            model(batch.to(device)).cpu()
+            for batch in torch.from_numpy(windows[:, :, None]).split(1024)
+        ]
+    return torch.cat(predictions).numpy()[:, 0]
+
+
+def save_params(model, sequence_length, mean, std, run):
+    """
+    Save the sizes, normalization, weights and biases.
+
+    Purpose: let a later run use the model with --load.
+
+    Args:
+        model: trained model
+        sequence_length: input length
+        mean: mean of the training data
+        std: standard deviation of the training data
+        run: name of the run
+    """
+
+    entries = {
+        "network": f"{model.model_type}_torch",
+        "hidden_size": model.recurrent.hidden_size,
+        "sequence_length": sequence_length,
+        "mean": mean,
+        "std": std,
+    }
+    for name, tensor in model.state_dict().items():
+        entries[name] = tensor.cpu().numpy()
+    results.save_params(run, entries)
+
+
+def load_params(path):
+    """
+    Load a model saved by save_params.
+
+    Purpose: the --load option.
+
+    Args:
+        path: parameter file
+
+    Returns:
+        (model, sequence_length, mean, std).
+    """
+
+    params = results.Params(path)
+    network = params.text("network", ["lstm_torch", "gru_torch"])
+    model = RecurrentRegressor(
+        model_type=network.split("_")[0],
+        hidden_size=int(params.number("hidden_size", 1, MAX_HIDDEN_SIZE)),
+    )
+    state = {
+        name: torch.from_numpy(params.array(name, tuple(tensor.shape)))
+        for name, tensor in model.state_dict().items()
+    }
+    model.load_state_dict(state)
+
+    return (
+        model,
+        int(params.number("sequence_length", 1)),
+        params.number("mean"),
+        params.number("std", 1e-300),
+    )
+
+
+def run_prediction(model, sequence_length, mean, std, data, run):
+    """
+    Run a trained model on a new series.
+
+    Purpose: the --predict option.
+
+    Args:
+        model: trained model
+        sequence_length: input length
+        mean: mean of the training data
+        std: standard deviation of the training data
+        data: CSV time series
+        run: name of the run
+    """
+
+    series = load_new_series(data, sequence_length, mean, std)
+    predictions = predict_series(
+        model, series, sequence_length, sequence_length, len(series) + 1
+    )
+    save_series_predictions(
+        results.predictions_path(run, data),
+        series, sequence_length, predictions, mean, std
+    )
 
 
 def main():
     """
-    Parse options and train the chosen models.
+    Train the chosen models or load one, then predict if asked.
 
     Purpose: program entry point.
     """
@@ -343,14 +484,24 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=0.001)
     parser.add_argument("--hidden-size", type=positive_int, default=8)
     parser.add_argument("--sequence-length", type=positive_int, default=20)
+    add_model_options(parser)
     args = parser.parse_args()
+    check_load_options(parser, args)
+
+    if args.load:
+        model, sequence_length, mean, std = load_params(args.load)
+        run_prediction(
+            model, sequence_length, mean, std, args.predict,
+            results.loaded_run_name(args.load)
+        )
+        return
 
     set_seed()
 
     model_types = ["lstm", "gru"] if args.model == "both" else [args.model]
 
     for model_type in model_types:
-        train_one_model(
+        model, mean, std, run = train_one_model(
             model_type=model_type,
             data_path=args.data,
             train_ratio=args.train_ratio,
@@ -360,6 +511,10 @@ def main():
             hidden_size=args.hidden_size,
             sequence_length=args.sequence_length,
         )
+        if args.predict:
+            run_prediction(
+                model, args.sequence_length, mean, std, args.predict, run
+            )
 
 
 if __name__ == "__main__":

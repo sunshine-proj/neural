@@ -27,24 +27,38 @@ Dataset layout (three class folders are required):
             class_2/
             class_3/
 
+The learned parameters and predictions are saved in the results folder (see
+common/results.py). --predict classifies an image or a folder of images, and
+--load uses saved parameters instead of training.
+
 Install:
     python -m pip install torch torchvision pillow
 
 Run:
     python cnn_classifier.py --data-dir ./dataset --epochs 15
+    python cnn_classifier.py --load ../results/cnn_py_dataset_params.pth \\
+        --predict image.jpg
 
 The script uses CrossEntropyLoss. Do NOT apply softmax before this loss:
 PyTorch combines the required log-softmax and negative log likelihood internally.
 """
 
 import argparse
-import json
+import sys
 from pathlib import Path
 
 import torch
 import torch.nn as nn
+from PIL import Image
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from common import results  # noqa: E402
+from common.cli import add_model_options, check_load_options  # noqa: E402
+
+IMAGE_EXTENSIONS = {".ppm", ".jpg", ".jpeg", ".png", ".bmp"}
 
 
 class CNN(nn.Module):
@@ -90,9 +104,16 @@ class CNN(nn.Module):
         return self.classifier(x)
 
 
-def make_loaders(data_dir: Path, batch_size: int, workers: int):
-    """Load images from train/ and validation/ class subdirectories."""
-    image_transform = transforms.Compose([
+def make_transform():
+    """
+    Build the image preprocessing.
+
+    Purpose: training and prediction must prepare images identically.
+
+    Returns:
+        Transform from a PIL image to a 3 x 32 x 32 tensor in [-1, 1].
+    """
+    return transforms.Compose([
         transforms.Resize((32, 32)),
         transforms.ToTensor(),  # Converts pixels to float values in [0, 1]
         transforms.Normalize(
@@ -100,6 +121,23 @@ def make_loaders(data_dir: Path, batch_size: int, workers: int):
             std=(0.5, 0.5, 0.5),
         ),
     ])
+
+
+def make_loaders(data_dir: Path, batch_size: int, workers: int):
+    """
+    Load images from train/ and validation/ class subdirectories.
+
+    Purpose: provide the training and validation batches.
+
+    Args:
+        data_dir: folder holding train/ and validation/.
+        batch_size: images per batch.
+        workers: loader processes.
+
+    Returns:
+        (train_loader, val_loader, class_names).
+    """
+    image_transform = make_transform()
 
     train_dir = data_dir / "train"
     val_dir = data_dir / "validation"
@@ -174,19 +212,16 @@ def run_epoch(model, loader, loss_fn, device, optimizer=None):
     return total_loss / max(total, 1), correct / max(total, 1)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Train a small 3-class CNN.")
-    parser.add_argument("--data-dir", type=Path, required=True)
-    parser.add_argument("--epochs", type=int, default=15)
-    parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--learning-rate", type=float, default=0.001)
-    parser.add_argument("--workers", type=int, default=0)
-    parser.add_argument("--output", type=Path, default=Path("cnn_model.pth"))
-    args = parser.parse_args()
+def train(args, output):
+    """
+    Train the network, saving the parameters of the best epoch.
 
-    if args.epochs < 1 or args.batch_size < 1:
-        parser.error("--epochs and --batch-size must be positive.")
+    Purpose: the --data-dir mode.
 
+    Args:
+        args: parsed command-line options.
+        output: file for the best model.
+    """
     torch.manual_seed(42)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
@@ -204,6 +239,7 @@ def main():
     )
 
     best_val_accuracy = -1.0
+    output.parent.mkdir(parents=True, exist_ok=True)
 
     for epoch in range(1, args.epochs + 1):
         train_loss, train_accuracy = run_epoch(
@@ -228,46 +264,187 @@ def main():
                 "class_names": class_names,
                 "input_size": (32, 32),
             }
-            torch.save(checkpoint, args.output)
-            print(f"  Saved best model to {args.output}")
+            torch.save(checkpoint, output)
+            print(f"  Saved best model to {output}")
 
     print(f"Best validation accuracy: {best_val_accuracy:.1%}")
     print("Training complete.")
 
 
-@torch.no_grad()
-def predict_image(image_path: Path, model_path: Path):
-    """Example prediction helper; can also be imported and called separately."""
-    checkpoint = torch.load(model_path, map_location="cpu", weights_only=False)
-    class_names = checkpoint["class_names"]
+def load_model(model_path: Path):
+    """
+    Load a model saved by train.
 
-    model = CNN(num_classes=len(class_names))
-    model.load_state_dict(checkpoint["model_state_dict"])
+    Purpose: classify without training.
+
+    Args:
+        model_path: checkpoint file.
+
+    Returns:
+        (model, class_names).
+    """
+    try:
+        # weights_only stops a model file from running code.
+        checkpoint = torch.load(
+            model_path, map_location="cpu", weights_only=True
+        )
+        class_names = checkpoint["class_names"]
+        model = CNN(num_classes=len(class_names))
+        model.load_state_dict(checkpoint["model_state_dict"])
+    except Exception as error:  # torch raises many kinds for bad files
+        raise SystemExit(f"{model_path}: not a valid model file: {error}")
+
     model.eval()
+    return model, class_names
 
-    transform = transforms.Compose([
-        transforms.Resize((32, 32)),
-        transforms.ToTensor(),
-        transforms.Normalize(
-            mean=(0.5, 0.5, 0.5),
-            std=(0.5, 0.5, 0.5),
-        ),
-    ])
 
-    from PIL import Image
+def find_images(path: Path):
+    """
+    List the images to classify.
 
-    image = Image.open(image_path).convert("RGB")
-    tensor = transform(image).unsqueeze(0)
-    logits = model(tensor)
-    probabilities = torch.softmax(logits, dim=1)[0]
+    Purpose: accept one image or a whole new data set.
 
+    Args:
+        path: image file, or folder searched with its subfolders.
+
+    Returns:
+        List of image paths.
+    """
+    if not path.is_dir():
+        return [path]
+
+    images = sorted(
+        p for p in path.rglob("*")
+        if p.suffix.lower() in IMAGE_EXTENSIONS
+    )
+    if not images:
+        raise SystemExit(f"{path}: no supported images")
+    return images
+
+
+def print_ranking(class_names, probabilities):
+    """
+    Print the classes of one image from most to least likely.
+
+    Purpose: answer on the screen when a single image was asked about.
+
+    Args:
+        class_names: names of the classes.
+        probabilities: one per class.
+    """
     ranked = sorted(
-        zip(class_names, probabilities.tolist()),
+        zip(class_names, probabilities),
         key=lambda item: item[1],
         reverse=True,
     )
     for name, probability in ranked:
         print(f"{name}: {probability:.2%}")
+
+
+@torch.no_grad()
+def predict(input_path: Path, model_path: Path, csv_path: Path):
+    """
+    Classify an image or a folder of images and save the results.
+
+    Purpose: the --predict option, also used for the validation images after
+    training. An image inside a folder named after a class counts towards the
+    accuracy.
+
+    Args:
+        input_path: image file or folder.
+        model_path: saved parameters.
+        csv_path: results file to write.
+    """
+    model, class_names = load_model(model_path)
+    transform = make_transform()
+    rows = []
+    labelled = correct = 0
+
+    for path in find_images(input_path):
+        try:
+            image = Image.open(path).convert("RGB")
+        except OSError as error:
+            raise SystemExit(f"{path}: {error}")
+
+        logits = model(transform(image).unsqueeze(0))
+        probabilities = torch.softmax(logits, dim=1)[0].tolist()
+        predicted = class_names[int(logits.argmax())]
+        actual = next(
+            (part for part in reversed(path.parent.parts)
+             if part in class_names), ""
+        )
+        if actual:
+            labelled += 1
+            correct += predicted == actual
+        rows.append(
+            [path, predicted, actual]
+            + [f"{p:.6f}" for p in probabilities]
+        )
+
+    if not input_path.is_dir():
+        print_ranking(class_names, probabilities)
+    results.save_csv(
+        csv_path, ["image", "predicted", "actual", *class_names], rows
+    )
+    if labelled:
+        print(f"Accuracy on {labelled} images: {correct / labelled:.1%}")
+
+
+def parse_arguments():
+    """
+    Read the command-line options.
+
+    Purpose: choose between training and loading.
+
+    Returns:
+        The parsed options.
+    """
+    parser = argparse.ArgumentParser(description="Train a small 3-class CNN.")
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--epochs", type=int, default=15)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--learning-rate", type=float, default=0.001)
+    parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--output", type=Path)
+    add_model_options(parser)
+    parser.add_argument(
+        "--model", dest="load", type=Path, help="older name of --load"
+    )
+    args = parser.parse_args()
+
+    check_load_options(parser, args, aliases=("--model",))
+    if not args.load and not args.data_dir:
+        parser.error("give --data-dir to train, or --load and --predict")
+
+    if args.epochs < 1 or args.batch_size < 1:
+        parser.error("--epochs and --batch-size must be positive.")
+    return args
+
+
+def main():
+    """
+    Train or load a network, then classify new images if asked.
+
+    Purpose: program entry point.
+    """
+    args = parse_arguments()
+
+    if args.load:
+        model_path = args.load
+        run = results.loaded_run_name(model_path)
+    else:
+        run = results.run_name("cnn", args.data_dir.resolve())
+        model_path = args.output or results.RESULTS_DIR / f"{run}_params.pth"
+        train(args, model_path)
+        # Record how the best model classifies the validation images.
+        predict(
+            args.data_dir / "validation", model_path,
+            results.predictions_path(run)
+        )
+
+    if args.predict:
+        predict(args.predict, model_path,
+                results.predictions_path(run, args.predict))
 
 
 if __name__ == "__main__":

@@ -12,9 +12,14 @@
  * normalized with the training mean and standard deviation, so the MSE shown
  * is in normalized units and predictions are in the file's units.
  *
+ * The learned parameters and test predictions are saved in ../results (see
+ * ../common/results.h). --predict runs the models on a new series, and --load
+ * uses saved parameters instead of training. The parameter files differ from
+ * those of lstm_gru.py, because PyTorch arranges its weights differently.
+ *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c ../common/timeseries.c \
- *         ../common/cli.c -o lstm_gru -lm
+ *         ../common/results.c ../common/cli.c -o lstm_gru -lm
  *
  * Run:
  *     ./lstm_gru                  (trains both, one after the other)
@@ -23,6 +28,8 @@
  *     ./lstm_gru --model both --hidden-size 32 --sequence-length 50 --epochs 100
  *     ./lstm_gru --grad-check          (compare BPTT with numerical gradients)
  *     ./lstm_gru --data other.csv --train-ratio 0.8
+ *     ./lstm_gru --load ../results/gru_c_timeseries_params.txt \
+ *         --predict ../data/timeseries.csv
  *
  * LSTM, with v_t = [x_t, h_{t-1}]:
  *     f_t = sigmoid(W_f v_t + b_f)          forget gate
@@ -48,9 +55,11 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/results.h"
 #include "../common/timeseries.h"
 
 #define DEFAULT_TRAIN_RATIO 0.9
+#define MAX_HIDDEN 1024
 
 /* Order of the weight blocks inside each cell type. */
 enum { LSTM_F, LSTM_I, LSTM_G, LSTM_O, LSTM_GATES };
@@ -733,6 +742,136 @@ static int gradient_check(Network *m, const double *series)
 }
 
 /*
+ * Predict a range of positions and save the results.
+ *
+ * Purpose: used for the test part and for --predict data. Each value is
+ * predicted from the seq_len values before it.
+ *
+ * Parameters:
+ *   m      - trained network
+ *   series - normalized series
+ *   count  - length of the series
+ *   first  - first position to predict, at least seq_len
+ *   stop   - one past the last position, at most count + 1
+ *   scaler - restores the original scale
+ *   path   - CSV file to write
+ */
+static void save_predictions(Network *m, const double *series, int count,
+                             int first, int stop, const Scaler *scaler,
+                             const char *path)
+{
+    double *predictions = xcalloc(stop - first, sizeof(double));
+
+    for (int t = first; t < stop; t++)
+        predictions[t - first] =
+            network_forward(m, series + t - m->seq_len);
+
+    timeseries_save_predictions(path, series, count, first, predictions,
+                                stop - first, scaler);
+    free(predictions);
+}
+
+/*
+ * Save the sizes, normalization, weights and biases.
+ *
+ * Purpose: let a later run use the model with --load.
+ *
+ * Parameters:
+ *   m      - trained network
+ *   scaler - normalization of the training data
+ *   run    - name of the run
+ */
+static void save_params(const Network *m, const Scaler *scaler,
+                        const char *run)
+{
+    int H = m->hidden;
+    double hidden = H, seq_len = m->seq_len;
+    char path[RESULTS_PATH_SIZE];
+
+    results_params_path(path, run);
+
+    FILE *file = results_create(path);
+    params_write_text(file, "network",
+                      m->type == MODEL_LSTM ? "lstm_c" : "gru_c");
+    params_write_matrix(file, "hidden_size", &hidden, 1, 1, 0);
+    params_write_matrix(file, "sequence_length", &seq_len, 1, 1, 0);
+    params_write_matrix(file, "mean", &scaler->mean, 1, 1, 0);
+    params_write_matrix(file, "std", &scaler->std, 1, 1, 0);
+    params_write_matrix(file, "gate_weights", m->params + w_offset(m, 0),
+                        m->gates * H, m->v_size, m->v_size);
+    params_write_matrix(file, "gate_biases", m->params + b_offset(m, 0),
+                        m->gates, H, H);
+    params_write_matrix(file, "output_weights", m->params + wy_offset(m),
+                        1, H, 0);
+    params_write_matrix(file, "output_bias", m->params + by_offset(m),
+                        1, 1, 0);
+    results_close(file, path);
+}
+
+/*
+ * Load a model saved by save_params.
+ *
+ * Purpose: the --load option.
+ *
+ * Parameters:
+ *   m      - receives the network; release with network_free
+ *   scaler - receives the normalization
+ *   path   - parameter file
+ */
+static void load_params(Network *m, Scaler *scaler, const char *path)
+{
+    ParamsReader reader;
+    char network[16];
+
+    params_open(&reader, path);
+    params_read_text(&reader, "network", network, sizeof(network));
+
+    int is_lstm = strcmp(network, "lstm_c") == 0;
+    if (!is_lstm && strcmp(network, "gru_c") != 0)
+        params_fail(&reader, "not a C LSTM or GRU, but", network);
+
+    int H = (int)params_read_number(&reader, "hidden_size", 1, MAX_HIDDEN);
+    int seq_len = (int)params_read_number(&reader, "sequence_length", 1,
+                                          TIMESERIES_MAX_VALUES);
+    scaler->mean = params_read_number(&reader, "mean", -1e300, 1e300);
+    scaler->std = params_read_number(&reader, "std", 1e-300, 1e300);
+
+    network_init(m, is_lstm ? MODEL_LSTM : MODEL_GRU, H, seq_len);
+    params_read_matrix(&reader, "gate_weights", m->params + w_offset(m, 0),
+                       m->gates * H, m->v_size, m->v_size);
+    params_read_matrix(&reader, "gate_biases", m->params + b_offset(m, 0),
+                       m->gates, H, H);
+    params_read_matrix(&reader, "output_weights", m->params + wy_offset(m),
+                       1, H, 0);
+    params_read_matrix(&reader, "output_bias", m->params + by_offset(m),
+                       1, 1, 0);
+    params_close(&reader);
+}
+
+/*
+ * Run a trained network on a new series.
+ *
+ * Purpose: the --predict option.
+ *
+ * Parameters:
+ *   m      - trained network
+ *   scaler - normalization of the training data
+ *   data   - CSV time series
+ *   run    - name of the run
+ */
+static void run_prediction(Network *m, const Scaler *scaler, const char *data,
+                           const char *run)
+{
+    int count;
+    double *series = timeseries_load_new(data, m->seq_len, scaler, &count);
+    char path[RESULTS_PATH_SIZE];
+
+    results_predictions_path(path, run, data);
+    save_predictions(m, series, count, m->seq_len, count + 1, scaler, path);
+    free(series);
+}
+
+/*
  * Print the command-line help.
  *
  * Purpose: explain the options after bad arguments.
@@ -746,8 +885,10 @@ static void usage(const char *program)
             "Usage: %s [--model lstm|gru|both]\n"
             "          [--epochs N] [--batch-size N] [--learning-rate X]\n"
             "          [--hidden-size N] [--sequence-length N] [--grad-check]\n"
-            "          [--data FILE.csv] [--train-ratio X]\n",
-            program);
+            "          [--data FILE.csv] [--train-ratio X]\n"
+            "          [--predict FILE.csv]\n"
+            "       %s --load PARAMS --predict FILE.csv\n",
+            program, program);
 }
 
 /*
@@ -769,10 +910,15 @@ int main(int argc, char **argv)
     double learning_rate = 0.001;
     double train_ratio = DEFAULT_TRAIN_RATIO;
     const char *data_file = TIMESERIES_DEFAULT_FILE;
+    const char *load_path = NULL;
+    const char *predict_path = NULL;
+    int training_option = 0;
 
     for (int a = 1; a < argc; a++) {
         const char *name = argv[a];
 
+        if (strcmp(name, "--load") != 0 && strcmp(name, "--predict") != 0)
+            training_option = 1;
         if (strcmp(name, "--grad-check") == 0) {
             check_only = 1;
             continue;
@@ -783,7 +929,11 @@ int main(int argc, char **argv)
         }
 
         const char *value = argv[++a];
-        if (strcmp(name, "--model") == 0) {
+        if (strcmp(name, "--load") == 0)
+            load_path = value;
+        else if (strcmp(name, "--predict") == 0)
+            predict_path = value;
+        else if (strcmp(name, "--model") == 0) {
             int both = strcmp(value, "both") == 0;
             run_lstm = both || strcmp(value, "lstm") == 0;
             run_gru = both || strcmp(value, "gru") == 0;
@@ -804,13 +954,34 @@ int main(int argc, char **argv)
         else if (strcmp(name, "--learning-rate") == 0)
             learning_rate = cli_number(name, value, 1e-12, 10.0);
         else if (strcmp(name, "--hidden-size") == 0)
-            hidden = (int)cli_number(name, value, 1, 1024);
+            hidden = (int)cli_number(name, value, 1, MAX_HIDDEN);
         else if (strcmp(name, "--sequence-length") == 0)
             seq_len = (int)cli_number(name, value, 1, TIMESERIES_MAX_VALUES);
         else {
             usage(argv[0]);
             return EXIT_FAILURE;
         }
+    }
+
+    if (load_path && (training_option || !predict_path)) {
+        fprintf(stderr, "Use --load together with --predict only\n");
+        return EXIT_FAILURE;
+    }
+    if (check_only && predict_path) {
+        fprintf(stderr, "--grad-check does not train a model to predict\n");
+        return EXIT_FAILURE;
+    }
+
+    if (load_path) {
+        Network model;
+        Scaler scaler;
+        char run[RESULTS_PATH_SIZE];
+
+        load_params(&model, &scaler, load_path);
+        results_loaded_run_name(run, load_path);
+        run_prediction(&model, &scaler, predict_path, run);
+        network_free(&model);
+        return EXIT_SUCCESS;
     }
 
     int count;
@@ -863,6 +1034,18 @@ int main(int argc, char **argv)
                        scaler_restore(&scaler, series[t]),
                        scaler_restore(&scaler, y));
             }
+
+            char run[RESULTS_PATH_SIZE], path[RESULTS_PATH_SIZE];
+
+            results_run_name(run, type == MODEL_LSTM ? "lstm" : "gru",
+                             data_file);
+            printf("\n");
+            save_params(&model, &scaler, run);
+            results_predictions_path(path, run, NULL);
+            save_predictions(&model, series, count, split, count, &scaler,
+                             path);
+            if (predict_path)
+                run_prediction(&model, &scaler, predict_path, run);
         }
 
         network_free(&model);

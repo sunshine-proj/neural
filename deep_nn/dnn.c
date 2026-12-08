@@ -16,15 +16,22 @@
  * same" is a change no larger than the smallest third of the training
  * changes. See ../common/timeseries.h for the file format.
  *
+ * The learned parameters and predictions are saved in ../results (see
+ * ../common/results.h). --predict runs the model on new data (a truth table
+ * or a time series, matching what it learned), and --load uses saved
+ * parameters instead of training.
+ *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra dnn.c ../common/timeseries.c \
- *         ../common/logic.c ../common/cli.c -o dnn -lm
+ *         ../common/logic.c ../common/results.c ../common/cli.c -o dnn -lm
  *
  * Run:
  *     ./dnn
  *     ./dnn --seed 7        (different initial weights)
  *     ./dnn --logic ../data/or.csv
  *     ./dnn --data ../data/timeseries.csv --window 10 --epochs 30
+ *     ./dnn --load ../results/dnn_c_timeseries_params.txt \
+ *         --predict ../data/timeseries.csv
  */
 
 #include <math.h>
@@ -34,6 +41,7 @@
 
 #include "../common/cli.h"
 #include "../common/logic.h"
+#include "../common/results.h"
 #include "../common/timeseries.h"
 
 #define OUTPUTS 2         /* most outputs; XOR/AND and time series */
@@ -54,6 +62,15 @@
 
 /* Classes of the time-series task; the first two are output indices. */
 enum { RISE, FALL, FLAT, CLASSES };
+
+static const char *const class_names[CLASSES] = {"rise", "fall", "flat"};
+
+/* What a network was trained to do, saved with its parameters. */
+typedef struct {
+    int series;        /* 1: time-series classifier, 0: logic gates */
+    double scale;      /* time series: divisor of the changes */
+    double threshold;  /* time series: largest "flat" scaled change */
+} Task;
 
 typedef struct {
     int sizes[LAYERS + 1];      /* neurons per layer; sizes[0] = inputs */
@@ -539,7 +556,6 @@ static int to_class(const double *outputs)
 static void report_accuracy(const Network *net, const ChangeSet *set,
                             const double *targets)
 {
-    static const char *const names[CLASSES] = {"rise", "fall", "flat"};
     int seen[CLASSES] = {0};
     int common = 0, correct = 0, baseline = 0;
     int test_count = set->sample_count - set->train_count;
@@ -561,7 +577,7 @@ static void report_accuracy(const Network *net, const ChangeSet *set,
 
     printf("\nTest accuracy (rise / fall / flat): %.2f %% "
            "(always '%s': %.2f %%)\n",
-           100.0 * correct / test_count, names[common],
+           100.0 * correct / test_count, class_names[common],
            100.0 * baseline / test_count);
 }
 
@@ -574,8 +590,10 @@ static void report_accuracy(const Network *net, const ChangeSet *set,
  *   net    - network initialized with set->window inputs
  *   set    - samples from the data file
  *   epochs - passes over the training samples
+ *
+ * Returns: the largest change that was counted as flat.
  */
-static void run_series(Network *net, const ChangeSet *set, int epochs)
+static double run_series(Network *net, const ChangeSet *set, int epochs)
 {
     double *targets = malloc((size_t)set->sample_count * OUTPUTS
                              * sizeof(double));
@@ -617,6 +635,277 @@ static void run_series(Network *net, const ChangeSet *set, int epochs)
 
     free(targets);
     free(order);
+    return threshold;
+}
+
+/*
+ * Save the settings, weights and biases.
+ *
+ * Purpose: let a later run use the model with --load.
+ *
+ * Parameters:
+ *   net  - trained network
+ *   task - what it was trained to do
+ *   run  - name of the run
+ */
+static void save_params(const Network *net, const Task *task,
+                        const char *run)
+{
+    char path[RESULTS_PATH_SIZE];
+    double outputs = net->sizes[LAYERS];
+
+    results_params_path(path, run);
+
+    FILE *file = results_create(path);
+    params_write_text(file, "network", "dnn");
+    params_write_text(file, "task", task->series ? "series" : "logic");
+    params_write_matrix(file, "outputs", &outputs, 1, 1, 0);
+    if (task->series) {
+        double window = net->sizes[0];
+
+        params_write_matrix(file, "window", &window, 1, 1, 0);
+        params_write_matrix(file, "scale", &task->scale, 1, 1, 0);
+        params_write_matrix(file, "threshold", &task->threshold, 1, 1, 0);
+    }
+    for (int l = 0; l < LAYERS; l++) {
+        char name[16];
+
+        snprintf(name, sizeof(name), "weights%d", l + 1);
+        params_write_matrix(file, name, &net->weights[l][0][0],
+                            net->sizes[l + 1], net->sizes[l], MAX_WIDTH);
+        snprintf(name, sizeof(name), "biases%d", l + 1);
+        params_write_matrix(file, name, net->biases[l],
+                            1, net->sizes[l + 1], 0);
+    }
+    results_close(file, path);
+}
+
+/*
+ * Load a network saved by save_params.
+ *
+ * Purpose: the --load option.
+ *
+ * Parameters:
+ *   net  - receives the network
+ *   task - receives what it was trained to do
+ *   path - parameter file
+ */
+static void load_params(Network *net, Task *task, const char *path)
+{
+    ParamsReader reader;
+    char word[16];
+    int window = LOGIC_INPUTS;
+
+    params_open(&reader, path);
+    params_expect(&reader, "network", "dnn");
+    params_read_text(&reader, "task", word, sizeof(word));
+    *task = (Task){strcmp(word, "series") == 0, 1.0, 0.0};
+    if (!task->series && strcmp(word, "logic") != 0)
+        params_fail(&reader, "unknown task", word);
+
+    int outputs = (int)params_read_number(&reader, "outputs",
+                                          task->series ? OUTPUTS : 1,
+                                          OUTPUTS);
+    if (task->series) {
+        window = (int)params_read_number(&reader, "window", 1, MAX_WINDOW);
+        task->scale = params_read_number(&reader, "scale", 1e-300, 1e300);
+        task->threshold = params_read_number(&reader, "threshold", 0, 1e300);
+    }
+
+    network_init(net, window, outputs);
+    for (int l = 0; l < LAYERS; l++) {
+        char name[16];
+
+        snprintf(name, sizeof(name), "weights%d", l + 1);
+        params_read_matrix(&reader, name, &net->weights[l][0][0],
+                           net->sizes[l + 1], net->sizes[l], MAX_WIDTH);
+        snprintf(name, sizeof(name), "biases%d", l + 1);
+        params_read_matrix(&reader, name, net->biases[l],
+                           1, net->sizes[l + 1], 0);
+    }
+    params_close(&reader);
+}
+
+/*
+ * Classify logic samples and save the results.
+ *
+ * Purpose: used for the training data and for --predict data.
+ *
+ * Parameters:
+ *   net     - trained network
+ *   samples - rows to classify, with as many outputs as the network
+ *   run     - name of the run
+ *   data    - the --predict file, or NULL for the training data
+ */
+static void save_logic_predictions(const Network *net,
+                                   const LogicSamples *samples,
+                                   const char *run, const char *data)
+{
+    int outputs = samples->outputs;
+    size_t total = (size_t)samples->count * outputs;
+    double *values = malloc(total * sizeof(double));
+    int *classes = malloc(total * sizeof(int));
+    char path[RESULTS_PATH_SIZE];
+    Pass pass;
+
+    if (!values || !classes) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    for (int s = 0; s < samples->count; s++) {
+        forward(net, samples->inputs + s * LOGIC_INPUTS, &pass);
+
+        for (int j = 0; j < outputs; j++) {
+            values[s * outputs + j] = pass.a[LAYERS][j];
+            classes[s * outputs + j] = pass.a[LAYERS][j] >= 0.5;
+        }
+    }
+
+    results_predictions_path(path, run, data);
+    logic_save_predictions(path, samples, values, classes);
+    if (data)
+        logic_print_accuracy(samples, classes);
+
+    free(values);
+    free(classes);
+}
+
+/*
+ * Find what actually happened after a window.
+ *
+ * Purpose: label a sample with the threshold learned in training.
+ *
+ * Parameters:
+ *   change    - scaled next change
+ *   threshold - largest change that still counts as flat
+ *
+ * Returns: RISE, FALL or FLAT.
+ */
+static int actual_class(double change, double threshold)
+{
+    if (change > threshold)
+        return RISE;
+    return change < -threshold ? FALL : FLAT;
+}
+
+/*
+ * Classify time-series windows and save the results.
+ *
+ * Purpose: used for the test samples and for --predict data. The index
+ * column is the position in the data file of the predicted value.
+ *
+ * Parameters:
+ *   net       - trained network
+ *   set       - windows of the data file
+ *   threshold - largest change that counts as flat
+ *   first     - first sample to classify
+ *   labelled  - samples below this number have a known next change
+ *   path      - CSV file to write
+ */
+static void save_series_predictions(const Network *net, const ChangeSet *set,
+                                    double threshold, int first,
+                                    int labelled, const char *path)
+{
+    FILE *file = results_create(path);
+    int correct = 0;
+    Pass pass;
+
+    fprintf(file, "index,p_rise,p_fall,predicted,actual\n");
+    for (int s = first; s < set->sample_count; s++) {
+        forward(net, set->changes + s, &pass);
+        int predicted = to_class(pass.a[LAYERS]);
+
+        fprintf(file, "%d,%.6f,%.6f,%s,", s + set->window + 1,
+                pass.a[LAYERS][RISE], pass.a[LAYERS][FALL],
+                class_names[predicted]);
+        if (s < labelled) {
+            int actual = actual_class(set->changes[s + set->window],
+                                      threshold);
+
+            fprintf(file, "%s", class_names[actual]);
+            correct += predicted == actual;
+        }
+        fprintf(file, "\n");
+    }
+    results_close(file, path);
+
+    /* A last sample without a label is the forecast beyond the data. */
+    if (labelled < set->sample_count) {
+        if (labelled > first)
+            printf("Accuracy on %d samples: %.2f %%\n", labelled - first,
+                   100.0 * correct / (labelled - first));
+        forward(net, set->changes + labelled, &pass);
+        printf("Next value after the data: %s\n",
+               class_names[to_class(pass.a[LAYERS])]);
+    }
+}
+
+/*
+ * Train on logic data, then save the parameters and predictions.
+ *
+ * Purpose: the training mode without --data.
+ *
+ * Parameters:
+ *   net        - network to train
+ *   logic_path - truth table file, or NULL for the built-in XOR and AND
+ *   run        - receives the name of the run, RESULTS_PATH_SIZE bytes
+ */
+static void train_logic(Network *net, const char *logic_path, char *run)
+{
+    /* Built-in data: inputs, and targets (XOR, AND) per row */
+    double X[XOR_SAMPLES][LOGIC_INPUTS] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+    double Y[XOR_SAMPLES][OUTPUTS] = {{0, 0}, {1, 0}, {1, 0}, {0, 1}};
+
+    LogicSamples samples = {XOR_SAMPLES, OUTPUTS, &X[0][0], &Y[0][0]};
+    LogicTable table;
+
+    if (logic_path) {
+        logic_load(&table, logic_path);
+        samples = (LogicSamples){table.count, 1, &table.inputs[0][0],
+                                 table.targets};
+    }
+
+    network_init(net, LOGIC_INPUTS, samples.outputs);
+    run_logic(net, samples.inputs, samples.targets, samples.count);
+
+    Task task = {0, 1.0, 0.0};
+    results_run_name(run, "dnn", logic_path ? logic_path : "xor_and");
+    printf("\n");
+    save_params(net, &task, run);
+    save_logic_predictions(net, &samples, run, NULL);
+}
+
+/*
+ * Run a trained network on a new data set.
+ *
+ * Purpose: the --predict option.
+ *
+ * Parameters:
+ *   net  - trained network
+ *   task - what it was trained to do, which decides the file format
+ *   data - new data file
+ *   run  - name of the run
+ */
+static void run_prediction(const Network *net, const Task *task,
+                           const char *data, const char *run)
+{
+    if (!task->series) {
+        LogicSamples samples;
+
+        logic_samples_load(&samples, data, net->sizes[LAYERS]);
+        save_logic_predictions(net, &samples, run, data);
+        logic_samples_free(&samples);
+        return;
+    }
+
+    ChangeSet set;
+    char path[RESULTS_PATH_SIZE];
+
+    change_set_load_new(&set, data, net->sizes[0], task->scale);
+    results_predictions_path(path, run, data);
+    save_series_predictions(net, &set, task->threshold, 0,
+                            set.sample_count - 1, path);
+    change_set_free(&set);
 }
 
 /*
@@ -635,6 +924,9 @@ int main(int argc, char **argv)
     unsigned seed = 42;
     const char *data_path = NULL;
     const char *logic_path = NULL;
+    const char *load_path = NULL;
+    const char *predict_path = NULL;
+    int training_option = 0;
     int window = DEFAULT_WINDOW, epochs = DEFAULT_SERIES_EPOCHS;
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int series_option = 0;
@@ -643,6 +935,16 @@ int main(int argc, char **argv)
         const char *name = argv[a];
         const char *value = a + 1 < argc ? argv[a + 1] : NULL;
 
+        if (value && strcmp(name, "--load") == 0) {
+            load_path = value;
+            continue;
+        }
+        if (value && strcmp(name, "--predict") == 0) {
+            predict_path = value;
+            continue;
+        }
+
+        training_option = 1;
         if (value && strcmp(name, "--seed") == 0) {
             seed = (unsigned)cli_number(name, value, 0, 4294967295.0);
         } else if (value && strcmp(name, "--logic") == 0) {
@@ -663,8 +965,10 @@ int main(int argc, char **argv)
                     "Usage: %s [--seed N]\n"
                     "          [--logic FILE.csv]\n"
                     "          [--data FILE.csv [--window N] [--epochs N]\n"
-                    "           [--train-ratio X]]\n",
-                    argv[0]);
+                    "           [--train-ratio X]]\n"
+                    "          [--predict FILE.csv]\n"
+                    "       %s --load PARAMS --predict FILE.csv\n",
+                    argv[0], argv[0]);
             return EXIT_FAILURE;
         }
     }
@@ -679,37 +983,43 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    srand(seed);
-    Network net;
-
-    if (!data_path) {
-        if (logic_path) {
-            LogicTable table;
-
-            logic_load(&table, logic_path);
-            network_init(&net, LOGIC_INPUTS, 1);
-            run_logic(&net, &table.inputs[0][0], table.targets, table.count);
-        } else {
-            /* Built-in data: inputs, and targets (XOR, AND) per row */
-            const double X[XOR_SAMPLES][LOGIC_INPUTS] =
-                {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
-            const double Y[XOR_SAMPLES][OUTPUTS] =
-                {{0, 0}, {1, 0}, {1, 0}, {0, 1}};
-
-            network_init(&net, LOGIC_INPUTS, OUTPUTS);
-            run_logic(&net, &X[0][0], &Y[0][0], XOR_SAMPLES);
-        }
-        return EXIT_SUCCESS;
+    if (load_path && (training_option || !predict_path)) {
+        fprintf(stderr, "Use --load together with --predict only\n");
+        return EXIT_FAILURE;
     }
 
-    ChangeSet set;
-    change_set_load(&set, data_path, window, train_ratio);
-    printf("Data: %s | %d training, %d test samples\n", data_path,
-           set.train_count, set.sample_count - set.train_count);
+    srand(seed);
+    Network net;
+    Task task = {data_path != NULL, 1.0, 0.0};
+    char run[RESULTS_PATH_SIZE];
 
-    network_init(&net, window, OUTPUTS);
-    run_series(&net, &set, epochs);
+    if (load_path) {
+        load_params(&net, &task, load_path);
+        results_loaded_run_name(run, load_path);
+    } else if (!data_path) {
+        train_logic(&net, logic_path, run);
+    } else {
+        ChangeSet set;
+        char path[RESULTS_PATH_SIZE];
 
-    change_set_free(&set);
+        change_set_load(&set, data_path, window, train_ratio);
+        printf("Data: %s | %d training, %d test samples\n", data_path,
+               set.train_count, set.sample_count - set.train_count);
+
+        network_init(&net, window, OUTPUTS);
+        task.threshold = run_series(&net, &set, epochs);
+        task.scale = set.scale;
+
+        results_run_name(run, "dnn", data_path);
+        printf("\n");
+        save_params(&net, &task, run);
+        results_predictions_path(path, run, NULL);
+        save_series_predictions(&net, &set, task.threshold, set.train_count,
+                                set.sample_count, path);
+        change_set_free(&set);
+    }
+
+    if (predict_path)
+        run_prediction(&net, &task, predict_path, run);
     return EXIT_SUCCESS;
 }

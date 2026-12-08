@@ -11,13 +11,19 @@
  *     w += learning_rate * (target - prediction) * x
  *     b += learning_rate * (target - prediction)
  *
+ * The learned parameters and predictions are saved in ../results (see
+ * ../common/results.h). --predict runs the model on new data, and --load uses
+ * saved parameters instead of training.
+ *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra perceptron.c ../common/logic.c \
- *         -o perceptron
+ *         ../common/results.c -o perceptron -lm
  *
  * Run:
  *     ./perceptron
- *     ./perceptron --logic ../data/or.csv
+ *     ./perceptron --logic ../data/or.csv --predict ../data/or_test.csv
+ *     ./perceptron --load ../results/perceptron_c_or_params.txt \
+ *         --predict ../data/or_test.csv
  */
 
 #include <stdio.h>
@@ -25,6 +31,7 @@
 #include <string.h>
 
 #include "../common/logic.h"
+#include "../common/results.h"
 
 #define INPUT_SIZE LOGIC_INPUTS
 #define LEARNING_RATE 0.1
@@ -174,7 +181,123 @@ static void evaluate(const Perceptron *p, const LogicTable *table)
 }
 
 /*
- * Train on a truth table and print the results.
+ * Save the weights and bias.
+ *
+ * Purpose: let a later run use the model with --load.
+ *
+ * Parameters:
+ *   p   - trained perceptron
+ *   run - name of the run
+ */
+static void save_params(const Perceptron *p, const char *run)
+{
+    char path[RESULTS_PATH_SIZE];
+
+    results_params_path(path, run);
+
+    FILE *file = results_create(path);
+    params_write_text(file, "network", "perceptron");
+    params_write_matrix(file, "weights", p->weights, 1, INPUT_SIZE, 0);
+    params_write_matrix(file, "bias", &p->bias, 1, 1, 0);
+    results_close(file, path);
+}
+
+/*
+ * Load the weights and bias saved by save_params.
+ *
+ * Purpose: the --load option.
+ *
+ * Parameters:
+ *   p    - receives the parameters
+ *   path - parameter file
+ */
+static void load_params(Perceptron *p, const char *path)
+{
+    ParamsReader reader;
+
+    params_open(&reader, path);
+    params_expect(&reader, "network", "perceptron");
+    params_read_matrix(&reader, "weights", p->weights, 1, INPUT_SIZE, 0);
+    params_read_matrix(&reader, "bias", &p->bias, 1, 1, 0);
+    params_close(&reader);
+}
+
+/*
+ * Classify samples and save the results.
+ *
+ * Purpose: used for the training table and for --predict data.
+ *
+ * Parameters:
+ *   p       - trained perceptron
+ *   samples - rows to classify
+ *   run     - name of the run
+ *   data    - the --predict file, or NULL for the training table
+ */
+static void save_predictions(const Perceptron *p, const LogicSamples *samples,
+                             const char *run, const char *data)
+{
+    double *sums = malloc((size_t)samples->count * sizeof(double));
+    int *classes = malloc((size_t)samples->count * sizeof(int));
+    char path[RESULTS_PATH_SIZE];
+
+    if (!sums || !classes) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    for (int s = 0; s < samples->count; s++) {
+        sums[s] = weighted_sum(p, samples->inputs + s * INPUT_SIZE);
+        classes[s] = activation(sums[s]);
+    }
+
+    results_predictions_path(path, run, data);
+    logic_save_predictions(path, samples, sums, classes);
+    if (data)
+        logic_print_accuracy(samples, classes);
+
+    free(sums);
+    free(classes);
+}
+
+/*
+ * Train on a truth table, report and save the results.
+ *
+ * Purpose: the mode used without --load.
+ *
+ * Parameters:
+ *   p          - perceptron to train
+ *   logic_path - truth table file, or NULL for the built-in AND gate
+ *   run        - receives the name of the run, RESULTS_PATH_SIZE bytes
+ */
+static void run_training(Perceptron *p, const char *logic_path, char *run)
+{
+    /* Built-in training data: the AND logic gate */
+    LogicTable table = {
+        4,
+        {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
+        {0, 0, 0, 1}
+    };
+    if (logic_path)
+        logic_load(&table, logic_path);
+
+    train(p, &table);
+    evaluate(p, &table);
+
+    printf("\nIndividual predictions:\n");
+    for (int s = 0; s < table.count; s++)
+        printf("Input: [%.0f, %.0f] -> Output: %d\n",
+               table.inputs[s][0], table.inputs[s][1],
+               predict(p, table.inputs[s]));
+
+    LogicSamples samples = {table.count, 1, &table.inputs[0][0],
+                            table.targets};
+    results_run_name(run, "perceptron", logic_path ? logic_path : "and");
+    printf("\n");
+    save_params(p, run);
+    save_predictions(p, &samples, run, NULL);
+}
+
+/*
+ * Train or load a perceptron, then classify new data if asked.
  *
  * Purpose: program entry point.
  *
@@ -186,30 +309,49 @@ static void evaluate(const Perceptron *p, const LogicTable *table)
  */
 int main(int argc, char **argv)
 {
-    /* Built-in training data: the AND logic gate */
-    LogicTable table = {
-        4,
-        {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
-        {0, 0, 0, 1}
-    };
+    const char *logic_path = NULL;
+    const char *load_path = NULL;
+    const char *predict_path = NULL;
 
-    if (argc == 3 && strcmp(argv[1], "--logic") == 0) {
-        logic_load(&table, argv[2]);
-    } else if (argc != 1) {
-        fprintf(stderr, "Usage: %s [--logic FILE.csv]\n", argv[0]);
+    for (int a = 1; a < argc; a += 2) {
+        const char *name = argv[a];
+        const char *value = a + 1 < argc ? argv[a + 1] : NULL;
+
+        if (value && strcmp(name, "--logic") == 0) {
+            logic_path = value;
+        } else if (value && strcmp(name, "--load") == 0) {
+            load_path = value;
+        } else if (value && strcmp(name, "--predict") == 0) {
+            predict_path = value;
+        } else {
+            fprintf(stderr,
+                    "Usage: %s [--logic FILE.csv] [--predict FILE.csv]\n"
+                    "       %s --load PARAMS --predict FILE.csv\n",
+                    argv[0], argv[0]);
+            return EXIT_FAILURE;
+        }
+    }
+    if (load_path && (logic_path || !predict_path)) {
+        fprintf(stderr, "Use --load together with --predict only\n");
         return EXIT_FAILURE;
     }
 
     Perceptron p = {{0.0}, 0.0};   /* weights and bias start at zero */
+    char run[RESULTS_PATH_SIZE];
 
-    train(&p, &table);
-    evaluate(&p, &table);
+    if (load_path) {
+        load_params(&p, load_path);
+        results_loaded_run_name(run, load_path);
+    } else {
+        run_training(&p, logic_path, run);
+    }
 
-    printf("\nIndividual predictions:\n");
-    for (int s = 0; s < table.count; s++)
-        printf("Input: [%.0f, %.0f] -> Output: %d\n",
-               table.inputs[s][0], table.inputs[s][1],
-               predict(&p, table.inputs[s]));
+    if (predict_path) {
+        LogicSamples samples;
 
+        logic_samples_load(&samples, predict_path, 1);
+        save_predictions(&p, &samples, run, predict_path);
+        logic_samples_free(&samples);
+    }
     return EXIT_SUCCESS;
 }

@@ -12,6 +12,7 @@ When readability and cleverness or speed conflict, choose readability.
 | --- | --- |
 | `<network>/` | One network: C source, Python source, math guide (HTML) |
 | `common/` | Code shared by several networks, such as time-series loading |
+| `results/` | Parameters and predictions written by the programs, not committed |
 | `data/` | Data files shared by all networks |
 
 ## Function comment blocks

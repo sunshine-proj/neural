@@ -7,6 +7,10 @@ Architecture:
 
 It learns XOR, or a truth table given with --logic (see common/logic.py).
 
+The learned parameters and predictions are saved in the results folder (see
+common/results.py). --predict runs the model on new data, and --load uses
+saved parameters instead of training.
+
 Dependencies:
     python -m pip install numpy
 
@@ -14,6 +18,8 @@ Run:
     python xor_2_2_1.py
     python xor_2_2_1.py --seed 3
     python xor_2_2_1.py --logic ../data/and.csv
+    python xor_2_2_1.py --load ../results/xor_2_2_1_py_xor_params.txt \\
+        --predict ../data/xor_test.csv
 """
 
 import argparse
@@ -24,7 +30,17 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common.logic import load_logic  # noqa: E402
+from common import results  # noqa: E402
+from common.cli import add_model_options, check_load_options  # noqa: E402
+from common.logic import (  # noqa: E402
+    load_logic,
+    load_new_samples,
+    print_accuracy,
+    save_predictions,
+)
+
+# Parameter names and shapes, in file order.
+PARAMETER_SHAPES = {"W1": (2, 2), "b1": (2, 1), "W2": (1, 2), "b2": (1, 1)}
 
 
 def sigmoid(z):
@@ -164,30 +180,77 @@ class XORNetwork:
         return probabilities, classes
 
 
-def parse_arguments():
+def save_params(network, run):
     """
-    Read the command-line options.
+    Save the weights and biases.
 
-    Purpose: choose the seed and data.
+    Purpose: let a later run use the model with --load.
+
+    Args:
+        network: trained network
+        run: name of the run
+    """
+
+    entries = {"network": "xor_2_2_1"}
+    for name in PARAMETER_SHAPES:
+        entries[name] = getattr(network, name)
+    results.save_params(run, entries)
+
+
+def load_params(network, path):
+    """
+    Load the weights and biases saved by save_params.
+
+    Purpose: the --load option.
+
+    Args:
+        network: network that receives them
+        path: parameter file
+    """
+
+    params = results.Params(path)
+    params.text("network", ["xor_2_2_1"])
+    for name, shape in PARAMETER_SHAPES.items():
+        setattr(network, name, params.array(name, shape))
+
+
+def classify(network, X, targets, run, data=None):
+    """
+    Classify samples and save the results.
+
+    Purpose: used for the training table and for --predict data.
+
+    Args:
+        network: trained network
+        X: inputs, shape (2, samples)
+        targets: shape (samples, 1), or None
+        run: name of the run
+        data: the --predict file, or None for the training table
+    """
+
+    probabilities, classes = network.predict(X)
+
+    save_predictions(
+        results.predictions_path(run, data),
+        X.T, probabilities.T, classes.T, targets
+    )
+    if data:
+        print_accuracy(classes.T, targets)
+
+
+def run_training(network, logic_path):
+    """
+    Train on a truth table, report and save the results.
+
+    Purpose: the mode used without --load.
+
+    Args:
+        network: network to train
+        logic_path: truth table file, or None for the built-in XOR gate
 
     Returns:
-        The parsed options.
+        The name of the run.
     """
-
-    parser = argparse.ArgumentParser(description="Train a 2-2-1 network.")
-    parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--logic", type=Path, help="truth table to learn")
-    return parser.parse_args()
-
-
-def main():
-    """
-    Train on a truth table and print the results.
-
-    Purpose: program entry point.
-    """
-
-    args = parse_arguments()
 
     # Each column is one training example: (0,0), (0,1), (1,0), (1,1).
     X = np.array([
@@ -199,12 +262,11 @@ def main():
     Y = np.array([[0.0, 1.0, 1.0, 0.0]])
     title = "XOR results"
 
-    if args.logic:
-        inputs, targets = load_logic(args.logic)
+    if logic_path:
+        inputs, targets = load_logic(logic_path)
         X, Y = inputs.T, targets.reshape(1, -1)
         title = "Results"
 
-    network = XORNetwork(learning_rate=1.0, seed=args.seed)
     network.train(X, Y, epochs=30000, print_every=5000)
 
     probabilities, predictions = network.predict(X)
@@ -227,6 +289,52 @@ def main():
     print("b1 =\n", network.b1)
     print("W2 =\n", network.W2)
     print("b2 =\n", network.b2)
+
+    run = results.run_name("xor_2_2_1", logic_path or "xor")
+    print()
+    save_params(network, run)
+    classify(network, X, Y.T, run)
+    return run
+
+
+def parse_arguments():
+    """
+    Read the command-line options.
+
+    Purpose: choose the seed and data.
+
+    Returns:
+        The parsed options.
+    """
+
+    parser = argparse.ArgumentParser(description="Train a 2-2-1 network.")
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--logic", type=Path, help="truth table to learn")
+    add_model_options(parser)
+    args = parser.parse_args()
+    check_load_options(parser, args)
+    return args
+
+
+def main():
+    """
+    Train or load a network, then classify new data if asked.
+
+    Purpose: program entry point.
+    """
+
+    args = parse_arguments()
+    network = XORNetwork(learning_rate=1.0, seed=args.seed)
+
+    if args.load:
+        load_params(network, args.load)
+        run = results.loaded_run_name(args.load)
+    else:
+        run = run_training(network, args.logic)
+
+    if args.predict:
+        inputs, targets = load_new_samples(args.predict, 1)
+        classify(network, inputs.T, targets, run, args.predict)
 
 
 if __name__ == "__main__":

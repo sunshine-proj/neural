@@ -16,8 +16,13 @@
  *     dataset/train/<class>/...
  *     dataset/validation/<class>/...
  *
+ * The learned parameters and predictions are saved in ../results (see
+ * ../common/results.h). --predict classifies an image or a folder of images,
+ * and --load uses saved parameters instead of training.
+ *
  * Build, PPM (P6) images only, no dependencies:
- *     gcc -std=c99 -O3 -march=native -Wall -Wextra cnn_classifier.c -o cnn_classifier -lm
+ *     gcc -std=c99 -O3 -march=native -Wall -Wextra cnn_classifier.c \
+ *         ../common/results.c -o cnn_classifier -lm
  *
  * Build with JPG, PNG and BMP support: put stb_image.h
  * (https://github.com/nothings/stb) next to this file and add -DUSE_STB.
@@ -25,8 +30,9 @@
  * Train:
  *     ./cnn_classifier --data-dir ./dataset --epochs 15
  *
- * Classify one image with a saved model:
- *     ./cnn_classifier --predict image.jpg --model cnn_model.bin
+ * Classify new images with saved parameters:
+ *     ./cnn_classifier --load ../results/cnn_c_dataset_params.bin \
+ *         --predict image.jpg
  *
  * The saved model is this program's own format, not a PyTorch .pth file.
  */
@@ -41,6 +47,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+
+#include "../common/results.h"
 
 #ifdef USE_STB
 #define STB_IMAGE_IMPLEMENTATION
@@ -750,19 +758,76 @@ static void load_model(CNN *net, char classes[][NAME_LENGTH],
 /* Commands                                                           */
 /* ------------------------------------------------------------------ */
 
-static void predict_image(const char *image_path, const char *model_path)
-{
+/* Running totals of one --predict run. */
+typedef struct {
+    FILE *csv;
+    CNN *net;
     char classes[CLASSES][NAME_LENGTH];
-    float image[IMAGE_VALUES], probabilities[CLASSES];
-    CNN *net = cnn_create();
+    int images, labelled, correct;
+} Report;
 
-    load_model(net, classes, model_path);
-    load_image(image_path, image);
-    forward(net, image);
-    softmax(net->logits, probabilities);
+/*
+ * Write a text as a quoted CSV field.
+ *
+ * Purpose: file names may contain commas or quotes.
+ *
+ * Parameters:
+ *   file - CSV file being written
+ *   text - the field
+ */
+static void write_quoted(FILE *file, const char *text)
+{
+    fputc('"', file);
+    for (; *text; text++) {
+        if (*text == '"')
+            fputc('"', file);
+        fputc(*text, file);
+    }
+    fputc('"', file);
+}
 
-    /* Print the classes from most to least likely. */
+/*
+ * Find the true class of an image from the folders it is in.
+ *
+ * Purpose: measure accuracy when new images are sorted like a dataset.
+ *
+ * Parameters:
+ *   path    - image path
+ *   classes - class names of the model
+ *
+ * Returns: the class of the nearest folder with a class name, or -1.
+ */
+static int folder_class(const char *path, char classes[][NAME_LENGTH])
+{
+    int label = -1;
+
+    for (const char *part = path; ; ) {
+        const char *slash = strchr(part, '/');
+
+        if (!slash)
+            return label;               /* the rest is the file name */
+        for (int i = 0; i < CLASSES; i++)
+            if (strlen(classes[i]) == (size_t)(slash - part)
+                && strncmp(part, classes[i], slash - part) == 0)
+                label = i;
+        part = slash + 1;
+    }
+}
+
+/*
+ * Print the classes of one image from most to least likely.
+ *
+ * Purpose: answer on the screen when a single image was asked about.
+ *
+ * Parameters:
+ *   classes       - class names
+ *   probabilities - one per class
+ */
+static void print_ranking(char classes[][NAME_LENGTH],
+                          const float *probabilities)
+{
     int printed[CLASSES] = {0};
+
     for (int rank = 0; rank < CLASSES; rank++) {
         int best = -1;
 
@@ -774,7 +839,115 @@ static void predict_image(const char *image_path, const char *model_path)
         printed[best] = 1;
         printf("%s: %.2f%%\n", classes[best], 100.0f * probabilities[best]);
     }
-    free(net);
+}
+
+/*
+ * Classify one image and add it to the CSV file.
+ *
+ * Purpose: one row of the results.
+ *
+ * Parameters:
+ *   report        - the running prediction
+ *   path          - image to classify
+ *   probabilities - receives one value per class
+ */
+static void classify_image(Report *report, const char *path,
+                           float *probabilities)
+{
+    float image[IMAGE_VALUES];
+
+    load_image(path, image);
+    forward(report->net, image);
+    softmax(report->net->logits, probabilities);
+
+    int predicted = predicted_class(report->net);
+    int actual = folder_class(path, report->classes);
+
+    write_quoted(report->csv, path);
+    fputc(',', report->csv);
+    write_quoted(report->csv, report->classes[predicted]);
+    fputc(',', report->csv);
+    if (actual >= 0) {
+        write_quoted(report->csv, report->classes[actual]);
+        report->labelled++;
+        report->correct += predicted == actual;
+    }
+    for (int i = 0; i < CLASSES; i++)
+        fprintf(report->csv, ",%.6f", probabilities[i]);
+    fputc('\n', report->csv);
+    report->images++;
+}
+
+/*
+ * Classify every image below a folder.
+ *
+ * Purpose: handle a whole new data set.
+ *
+ * Parameters:
+ *   report    - the running prediction
+ *   directory - folder to search, including its subfolders
+ */
+static void classify_folder(Report *report, const char *directory)
+{
+    int count;
+    char **names = list_directory(directory, &count);
+
+    for (int i = 0; i < count; i++) {
+        char path[PATH_LENGTH];
+        float probabilities[CLASSES];
+
+        join_path(path, directory, names[i]);
+        if (is_directory(path))
+            classify_folder(report, path);
+        else if (is_image_name(names[i]))
+            classify_image(report, path, probabilities);
+    }
+    free_names(names, count);
+}
+
+/*
+ * Classify an image or a folder of images and save the results.
+ *
+ * Purpose: the --predict option, also used for the validation images after
+ * training.
+ *
+ * Parameters:
+ *   input      - image file or folder
+ *   model_path - saved parameters
+ *   csv_path   - results file to write
+ */
+static void predict(const char *input, const char *model_path,
+                    const char *csv_path)
+{
+    Report report = {0};
+
+    report.net = cnn_create();
+    load_model(report.net, report.classes, model_path);
+    report.csv = results_create(csv_path);
+
+    fprintf(report.csv, "image,predicted,actual");
+    for (int i = 0; i < CLASSES; i++) {
+        fputc(',', report.csv);
+        write_quoted(report.csv, report.classes[i]);
+    }
+    fputc('\n', report.csv);
+
+    if (is_directory(input)) {
+        classify_folder(&report, input);
+    } else {
+        float probabilities[CLASSES];
+
+        classify_image(&report, input, probabilities);
+        print_ranking(report.classes, probabilities);
+    }
+    if (report.images == 0)
+        die("no supported images in", input);
+    results_close(report.csv, csv_path);
+
+    if (report.labelled > 0)
+        printf("Accuracy on %d images: %.1f%%\n", report.labelled,
+               100.0 * report.correct / report.labelled);
+    free(report.net);
 }
 
 static void train(const char *data_dir, int epochs, int batch_size,
@@ -851,7 +1024,8 @@ static void usage(const char *program)
     fprintf(stderr,
             "Usage: %s --data-dir DIR [--epochs N] [--batch-size N]\n"
             "          [--learning-rate X] [--output FILE]\n"
-            "       %s --predict IMAGE [--model FILE]\n",
+            "          [--predict IMAGE|DIR]\n"
+            "       %s --load FILE --predict IMAGE|DIR\n",
             program, program);
     exit(EXIT_FAILURE);
 }
@@ -867,12 +1041,24 @@ static double parse_number(const char *program, const char *text,
     return value;
 }
 
+/*
+ * Train or load a network, then classify new images if asked.
+ *
+ * Purpose: program entry point.
+ *
+ * Parameters:
+ *   argc - number of arguments
+ *   argv - the arguments; see the header comment
+ *
+ * Returns: EXIT_SUCCESS; errors exit with EXIT_FAILURE.
+ */
 int main(int argc, char **argv)
 {
-    const char *data_dir = NULL, *image = NULL;
-    const char *output = "cnn_model.bin", *model = "cnn_model.bin";
+    const char *data_dir = NULL, *input = NULL;
+    const char *output = NULL, *load_path = NULL;
     int epochs = 15, batch_size = 32;
     double learning_rate = 0.001;
+    int training_option = 0;
 
     for (int a = 1; a < argc; a += 2) {
         const char *name = argv[a];
@@ -881,6 +1067,17 @@ int main(int argc, char **argv)
             usage(argv[0]);
         const char *value = argv[a + 1];
 
+        /* --model is the older name of --load. */
+        if (strcmp(name, "--load") == 0 || strcmp(name, "--model") == 0) {
+            load_path = value;
+            continue;
+        }
+        if (strcmp(name, "--predict") == 0) {
+            input = value;
+            continue;
+        }
+
+        training_option = 1;
         if (strcmp(name, "--data-dir") == 0)
             data_dir = value;
         else if (strcmp(name, "--epochs") == 0)
@@ -891,22 +1088,39 @@ int main(int argc, char **argv)
             learning_rate = parse_number(argv[0], value, 1e-12, 10.0);
         else if (strcmp(name, "--output") == 0)
             output = value;
-        else if (strcmp(name, "--predict") == 0)
-            image = value;
-        else if (strcmp(name, "--model") == 0)
-            model = value;
         else
             usage(argv[0]);
     }
+    if (load_path ? training_option || !input : !data_dir)
+        usage(argv[0]);
 
     srand(42);
 
-    if (image)
-        predict_image(image, model);
-    else if (data_dir)
-        train(data_dir, epochs, batch_size, learning_rate, output);
-    else
-        usage(argv[0]);
+    char run[RESULTS_PATH_SIZE], path[RESULTS_PATH_SIZE];
+    char default_output[RESULTS_PATH_SIZE];
 
+    if (load_path) {
+        results_loaded_run_name(run, load_path);
+    } else {
+        results_run_name(run, "cnn", data_dir);
+        if (snprintf(default_output, sizeof(default_output),
+                     "%s/%s_params.bin", RESULTS_DIR, run)
+            >= (int)sizeof(default_output))
+            die("path too long", data_dir);
+        load_path = output ? output : default_output;
+        train(data_dir, epochs, batch_size, learning_rate, load_path);
+
+        /* Record how the best model classifies the validation images. */
+        char validation_dir[PATH_LENGTH];
+
+        join_path(validation_dir, data_dir, "validation");
+        results_predictions_path(path, run, NULL);
+        predict(validation_dir, load_path, path);
+    }
+
+    if (input) {
+        results_predictions_path(path, run, input);
+        predict(input, load_path, path);
+    }
     return EXIT_SUCCESS;
 }

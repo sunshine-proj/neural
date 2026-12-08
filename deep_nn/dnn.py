@@ -12,11 +12,18 @@ With --data (M = 2) it classifies a time series: from the last N changes of the 
 larger than the smallest third of the training changes. See
 common/timeseries.py for the file format.
 
+The learned parameters and predictions are saved in the results folder (see
+common/results.py). --predict runs the model on new data (a truth table or a
+time series, matching what it learned), and --load uses saved parameters
+instead of training.
+
 Run:
     python dnn.py
     python dnn.py --seed 7
     python dnn.py --logic ../data/or.csv
     python dnn.py --data ../data/timeseries.csv --window 10 --epochs 30
+    python dnn.py --load ../results/dnn_py_timeseries_params.txt \\
+        --predict ../data/timeseries.csv
 """
 
 import argparse
@@ -27,9 +34,22 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common.cli import positive_int  # noqa: E402
-from common.logic import load_logic  # noqa: E402
-from common.timeseries import load_change_windows  # noqa: E402
+from common import results  # noqa: E402
+from common.cli import (  # noqa: E402
+    add_model_options,
+    check_load_options,
+    positive_int,
+)
+from common.logic import (  # noqa: E402
+    load_logic,
+    load_new_samples,
+    print_accuracy,
+    save_predictions,
+)
+from common.timeseries import (  # noqa: E402
+    load_change_windows,
+    load_new_change_windows,
+)
 
 DEFAULT_WINDOW = 10
 MAX_WINDOW = 64
@@ -41,6 +61,7 @@ SERIES_LEARNING_RATE = 0.05
 # Classes of the time-series task; the first two are output indices.
 RISE, FALL, FLAT = 0, 1, 2
 CLASS_NAMES = ("rise", "fall", "flat")
+HIDDEN_SIZES = [4, 6, 4]
 
 
 class DeepNeuralNetwork:
@@ -393,6 +414,9 @@ def run_logic(logic_path):
 
     Args:
         logic_path: truth table file, or None
+
+    Returns:
+        (network, run name).
     """
 
     if logic_path:
@@ -447,6 +471,12 @@ def run_logic(logic_path):
             f"Class: {(predictions[:, i] >= 0.5).astype(int)}"
         )
 
+    run = results.run_name("dnn", logic_path or "xor_and")
+    print()
+    save_params(network, run)
+    classify_logic(network, X, Y.T, run)
+    return network, run
+
 
 # =================================================
 # TIME-SERIES CLASSIFICATION
@@ -479,9 +509,12 @@ def run_series(args):
 
     Args:
         args: parsed command-line options
+
+    Returns:
+        (network, run name, series settings); see save_params.
     """
 
-    inputs, next_changes, train_count = load_change_windows(
+    inputs, next_changes, train_count, scale = load_change_windows(
         args.data, args.window, args.train_ratio
     )
     sizes = np.sort(np.abs(next_changes[:train_count]))
@@ -519,6 +552,183 @@ def run_series(args):
         f"(always '{CLASS_NAMES[common]}': {np.mean(actual == common):.2%})"
     )
 
+    series = (scale, threshold)
+    run = results.run_name("dnn", args.data)
+    print()
+    save_params(network, run, series)
+    save_series_predictions(
+        network, inputs, next_changes, threshold, train_count,
+        results.predictions_path(run)
+    )
+    return network, run, series
+
+
+# =================================================
+# SAVING, LOADING AND PREDICTING
+# =================================================
+
+def save_params(network, run, series=None):
+    """
+    Save the settings, weights and biases.
+
+    Purpose: let a later run use the model with --load.
+
+    Args:
+        network: trained network
+        run: name of the run
+        series: (scale of the changes, flat threshold) for a time-series
+            classifier, or None for logic gates
+    """
+
+    entries = {
+        "network": "dnn",
+        "task": "logic" if series is None else "series",
+        "outputs": network.layer_sizes[-1],
+    }
+    if series is not None:
+        entries["window"] = network.layer_sizes[0]
+        entries["scale"], entries["threshold"] = series
+    for i, (W, B) in enumerate(
+        zip(network.weights, network.biases), start=1
+    ):
+        entries[f"weights{i}"] = W
+        entries[f"biases{i}"] = B
+    results.save_params(run, entries)
+
+
+def load_params(path):
+    """
+    Load a network saved by save_params.
+
+    Purpose: the --load option.
+
+    Args:
+        path: parameter file
+
+    Returns:
+        (network, series), with series as in save_params.
+    """
+
+    params = results.Params(path)
+    params.text("network", ["dnn"])
+    is_series = params.text("task", ["logic", "series"]) == "series"
+    outputs = int(params.number("outputs", 2 if is_series else 1, 2))
+
+    inputs, series = 2, None
+    if is_series:
+        inputs = int(params.number("window", 1, MAX_WINDOW))
+        series = (params.number("scale", 1e-300),
+                  params.number("threshold", 0))
+
+    network = DeepNeuralNetwork([inputs, *HIDDEN_SIZES, outputs])
+    for i in range(network.num_layers):
+        network.weights[i] = params.array(
+            f"weights{i + 1}", network.weights[i].shape
+        )
+        network.biases[i] = params.array(
+            f"biases{i + 1}", network.biases[i].shape
+        )
+    return network, series
+
+
+def classify_logic(network, X, targets, run, data=None):
+    """
+    Classify logic samples and save the results.
+
+    Purpose: used for the training data and for --predict data.
+
+    Args:
+        network: trained network
+        X: inputs, shape (2, samples)
+        targets: shape (samples, outputs), or None
+        run: name of the run
+        data: the --predict file, or None for the training data
+    """
+
+    probabilities = network.predict(X).T
+    classes = (probabilities >= 0.5).astype(int)
+
+    save_predictions(
+        results.predictions_path(run, data),
+        X.T, probabilities, classes, targets
+    )
+    if data:
+        print_accuracy(classes, targets)
+
+
+def save_series_predictions(network, inputs, next_changes, threshold, first,
+                            path):
+    """
+    Classify time-series windows and save the results.
+
+    Purpose: used for the test samples and for --predict data. The index
+    column is the position in the data file of the predicted value.
+
+    Args:
+        network: trained network
+        inputs: windows of the data file, shape (samples, window)
+        next_changes: known next changes; may be shorter than inputs
+        threshold: largest change that counts as flat
+        first: first sample to classify
+        path: CSV file to write
+    """
+
+    window = inputs.shape[1]
+    probabilities = network.predict(inputs[first:].T)
+    predicted = to_classes(probabilities)
+    known = next_changes[first:]
+    actual = to_classes(
+        np.stack([known > threshold, known < -threshold]).astype(float)
+    )
+
+    rows = []
+    for i, (p_rise, p_fall) in enumerate(probabilities.T):
+        rows.append([
+            first + i + window + 1,
+            f"{p_rise:.6f}",
+            f"{p_fall:.6f}",
+            CLASS_NAMES[predicted[i]],
+            CLASS_NAMES[actual[i]] if i < len(actual) else "",
+        ])
+    results.save_csv(
+        path, ["index", "p_rise", "p_fall", "predicted", "actual"], rows
+    )
+
+    # A last sample without a label is the forecast beyond the data.
+    if len(actual) < len(predicted):
+        if len(actual):
+            print(f"Accuracy on {len(actual)} samples: "
+                  f"{np.mean(predicted[:len(actual)] == actual):.2%}")
+        print(f"Next value after the data: {CLASS_NAMES[predicted[-1]]}")
+
+
+def run_prediction(network, series, data, run):
+    """
+    Run a trained network on a new data set.
+
+    Purpose: the --predict option.
+
+    Args:
+        network: trained network
+        series: as in save_params
+        data: new data file
+        run: name of the run
+    """
+
+    if series is None:
+        X, targets = load_new_samples(data, network.layer_sizes[-1])
+        classify_logic(network, X.T, targets, run, data)
+        return
+
+    scale, threshold = series
+    inputs, next_changes = load_new_change_windows(
+        data, network.layer_sizes[0], scale
+    )
+    save_series_predictions(
+        network, inputs, next_changes, threshold, 0,
+        results.predictions_path(run, data)
+    )
+
 
 def parse_arguments():
     """
@@ -540,7 +750,9 @@ def parse_arguments():
     parser.add_argument("--window", type=positive_int)
     parser.add_argument("--epochs", type=positive_int)
     parser.add_argument("--train-ratio", type=float)
+    add_model_options(parser)
     args = parser.parse_args()
+    check_load_options(parser, args)
 
     series_options = (args.window, args.epochs, args.train_ratio)
     if not args.data and any(value is not None for value in series_options):
@@ -557,7 +769,7 @@ def parse_arguments():
 
 def main():
     """
-    Run the XOR/AND or the time-series task.
+    Train or load a network, then classify new data if asked.
 
     Purpose: program entry point.
     """
@@ -565,10 +777,17 @@ def main():
     args = parse_arguments()
     np.random.seed(args.seed)
 
-    if args.data:
-        run_series(args)
+    series = None
+    if args.load:
+        network, series = load_params(args.load)
+        run = results.loaded_run_name(args.load)
+    elif args.data:
+        network, run, series = run_series(args)
     else:
-        run_logic(args.logic)
+        network, run = run_logic(args.logic)
+
+    if args.predict:
+        run_prediction(network, series, args.predict, run)
 
 
 if __name__ == "__main__":

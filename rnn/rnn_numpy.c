@@ -14,14 +14,20 @@
  * ../common/timeseries.h for the format). Values are normalized with the
  * training mean and standard deviation.
  *
+ * The learned parameters and test predictions are saved in ../results (see
+ * ../common/results.h). --predict runs the model on a new series, and --load
+ * uses saved parameters instead of training.
+ *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra rnn_numpy.c ../common/timeseries.c \
- *         ../common/cli.c -o rnn_numpy -lm
+ *         ../common/results.c ../common/cli.c -o rnn_numpy -lm
  *
  * Run:
  *     ./rnn_numpy
  *     ./rnn_numpy --data ../data/timeseries.csv --train-ratio 0.9 --epochs 10
- *     ./rnn_numpy --csv predictions.csv    (save test predictions for plotting)
+ *     ./rnn_numpy --csv predictions.csv    (also save them to a chosen file)
+ *     ./rnn_numpy --load ../results/rnn_c_synthetic_params.txt \
+ *         --predict ../data/timeseries.csv
  *     ./rnn_numpy --grad-check             (compare BPTT with numerical gradients)
  */
 
@@ -31,6 +37,7 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/results.h"
 #include "../common/timeseries.h"
 
 #define SYNTHETIC_POINTS 1200
@@ -397,6 +404,120 @@ static int evaluate(RNN *rnn, const double *series, int split, int count,
 }
 
 /*
+ * Predict a range of positions and save the results.
+ *
+ * Purpose: used for the test part and for --predict data. Each value is
+ * predicted from the WINDOW values before it.
+ *
+ * Parameters:
+ *   rnn    - trained network
+ *   series - normalized series
+ *   count  - length of the series
+ *   first  - first position to predict, at least WINDOW
+ *   stop   - one past the last position, at most count + 1
+ *   scaler - restores the original scale
+ *   path   - CSV file to write
+ */
+static void save_predictions(RNN *rnn, const double *series, int count,
+                             int first, int stop, const Scaler *scaler,
+                             const char *path)
+{
+    double *predictions = malloc((size_t)(stop - first) * sizeof(double));
+
+    if (!predictions) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    for (int target = first; target < stop; target++) {
+        rnn_forward(rnn, series + target - WINDOW);
+        predictions[target - first] = rnn->y[WINDOW - 1];
+    }
+    timeseries_save_predictions(path, series, count, first, predictions,
+                                stop - first, scaler);
+    free(predictions);
+}
+
+/*
+ * Save the normalization, weights and biases.
+ *
+ * Purpose: let a later run use the model with --load.
+ *
+ * Parameters:
+ *   rnn    - trained network
+ *   scaler - normalization of the training data
+ *   run    - name of the run
+ */
+static void save_params(const RNN *rnn, const Scaler *scaler, const char *run)
+{
+    const double *p = rnn->params;
+    char path[RESULTS_PATH_SIZE];
+
+    results_params_path(path, run);
+
+    FILE *file = results_create(path);
+    params_write_text(file, "network", "rnn");
+    params_write_matrix(file, "mean", &scaler->mean, 1, 1, 0);
+    params_write_matrix(file, "std", &scaler->std, 1, 1, 0);
+    params_write_matrix(file, "Wxh", W_XH(p), 1, HIDDEN, 0);
+    params_write_matrix(file, "Whh", W_HH(p), HIDDEN, HIDDEN, HIDDEN);
+    params_write_matrix(file, "Why", W_HY(p), 1, HIDDEN, 0);
+    params_write_matrix(file, "bh", B_H(p), 1, HIDDEN, 0);
+    params_write_matrix(file, "by", B_Y(p), 1, 1, 0);
+    results_close(file, path);
+}
+
+/*
+ * Load a model saved by save_params.
+ *
+ * Purpose: the --load option.
+ *
+ * Parameters:
+ *   rnn    - receives the weights and biases
+ *   scaler - receives the normalization
+ *   path   - parameter file
+ */
+static void load_params(RNN *rnn, Scaler *scaler, const char *path)
+{
+    double *p = rnn->params;
+    ParamsReader reader;
+
+    memset(rnn, 0, sizeof(*rnn));
+    params_open(&reader, path);
+    params_expect(&reader, "network", "rnn");
+    scaler->mean = params_read_number(&reader, "mean", -1e300, 1e300);
+    scaler->std = params_read_number(&reader, "std", 1e-300, 1e300);
+    params_read_matrix(&reader, "Wxh", W_XH(p), 1, HIDDEN, 0);
+    params_read_matrix(&reader, "Whh", W_HH(p), HIDDEN, HIDDEN, HIDDEN);
+    params_read_matrix(&reader, "Why", W_HY(p), 1, HIDDEN, 0);
+    params_read_matrix(&reader, "bh", B_H(p), 1, HIDDEN, 0);
+    params_read_matrix(&reader, "by", B_Y(p), 1, 1, 0);
+    params_close(&reader);
+}
+
+/*
+ * Run a trained network on a new series.
+ *
+ * Purpose: the --predict option.
+ *
+ * Parameters:
+ *   rnn    - trained network
+ *   scaler - normalization of the training data
+ *   data   - CSV time series
+ *   run    - name of the run
+ */
+static void run_prediction(RNN *rnn, const Scaler *scaler, const char *data,
+                           const char *run)
+{
+    int count;
+    double *series = timeseries_load_new(data, WINDOW, scaler, &count);
+    char path[RESULTS_PATH_SIZE];
+
+    results_predictions_path(path, run, data);
+    save_predictions(rnn, series, count, WINDOW, count + 1, scaler, path);
+    free(series);
+}
+
+/*
  * Compare BPTT gradients with finite differences.
  *
  * Purpose: verify the hand-written backward pass.
@@ -443,7 +564,67 @@ static int gradient_check(RNN *rnn, const double *series)
 }
 
 /*
- * Parse options, prepare the series, then train or check.
+ * Prepare the training series, then train or check the gradients.
+ *
+ * Purpose: everything that happens without --load.
+ *
+ * Parameters:
+ *   rnn         - network to set up and train
+ *   scaler      - receives the normalization of the series
+ *   data_path   - CSV time series, or NULL for the synthetic one
+ *   train_ratio - fraction used for training
+ *   epochs      - passes over the training windows
+ *   csv_path    - extra file for the test predictions, or NULL
+ *   check_only  - 1 to check gradients instead of training
+ *   run         - receives the name of the run, RESULTS_PATH_SIZE bytes
+ *
+ * Returns: 1 on success, 0 on any error.
+ */
+static int run_training(RNN *rnn, Scaler *scaler, const char *data_path,
+                        double train_ratio, int epochs, const char *csv_path,
+                        int check_only, char *run)
+{
+    int count;
+    double *series = data_path ? timeseries_load(data_path, &count)
+                               : make_synthetic_series(&count);
+    int split = timeseries_split(count, train_ratio);
+
+    /* Training needs one window and its target; testing needs one value. */
+    if (split <= WINDOW || split >= count) {
+        fprintf(stderr, "%d values is too few for window %d and train ratio "
+                "%g\n", count, WINDOW, train_ratio);
+        free(series);
+        return 0;
+    }
+    if (data_path)
+        printf("Data: %s | %d values | %d training, %d test\n",
+               data_path, count, split, count - split);
+
+    *scaler = scaler_fit(series, split);
+    scaler_apply(scaler, series, count);
+    rnn_init(rnn, 7);
+
+    int passed;
+    if (check_only) {
+        passed = gradient_check(rnn, series);
+    } else {
+        char path[RESULTS_PATH_SIZE];
+
+        train(rnn, series, split, epochs);
+        passed = evaluate(rnn, series, split, count, scaler, csv_path);
+
+        results_run_name(run, "rnn", data_path ? data_path : "synthetic");
+        save_params(rnn, scaler, run);
+        results_predictions_path(path, run, NULL);
+        save_predictions(rnn, series, count, split, count, scaler, path);
+    }
+
+    free(series);
+    return passed;
+}
+
+/*
+ * Parse options, then train or load a network and use it.
  *
  * Purpose: program entry point.
  *
@@ -460,11 +641,24 @@ int main(int argc, char **argv)
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int epochs = DEFAULT_EPOCHS;
     int check_only = 0;
+    const char *load_path = NULL;
+    const char *predict_path = NULL;
+    int training_option = 0;
 
     for (int a = 1; a < argc; a++) {
         const char *name = argv[a];
         int has_value = a + 1 < argc;
 
+        if (strcmp(name, "--load") == 0 && has_value) {
+            load_path = argv[++a];
+            continue;
+        }
+        if (strcmp(name, "--predict") == 0 && has_value) {
+            predict_path = argv[++a];
+            continue;
+        }
+
+        training_option = 1;
         if (strcmp(name, "--grad-check") == 0) {
             check_only = 1;
         } else if (strcmp(name, "--csv") == 0 && has_value) {
@@ -478,42 +672,35 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr,
                     "Usage: %s [--data FILE.csv] [--train-ratio X]\n"
-                    "          [--epochs N] [--csv FILE] [--grad-check]\n",
-                    argv[0]);
+                    "          [--epochs N] [--csv FILE] [--grad-check]\n"
+                    "          [--predict FILE.csv]\n"
+                    "       %s --load PARAMS --predict FILE.csv\n",
+                    argv[0], argv[0]);
             return EXIT_FAILURE;
         }
     }
-
-    int count;
-    double *series = data_path ? timeseries_load(data_path, &count)
-                               : make_synthetic_series(&count);
-    int split = timeseries_split(count, train_ratio);
-
-    /* Training needs one window and its target; testing needs one value. */
-    if (split <= WINDOW || split >= count) {
-        fprintf(stderr, "%d values is too few for window %d and train ratio "
-                "%g\n", count, WINDOW, train_ratio);
-        free(series);
+    if (load_path && (training_option || !predict_path)) {
+        fprintf(stderr, "Use --load together with --predict only\n");
         return EXIT_FAILURE;
     }
-    if (data_path)
-        printf("Data: %s | %d values | %d training, %d test\n",
-               data_path, count, split, count - split);
-
-    Scaler scaler = scaler_fit(series, split);
-    scaler_apply(&scaler, series, count);
-
-    RNN rnn;
-    rnn_init(&rnn, 7);
-
-    int passed;
-    if (check_only) {
-        passed = gradient_check(&rnn, series);
-    } else {
-        train(&rnn, series, split, epochs);
-        passed = evaluate(&rnn, series, split, count, &scaler, csv_path);
+    if (check_only && predict_path) {
+        fprintf(stderr, "--grad-check does not train a model to predict\n");
+        return EXIT_FAILURE;
     }
 
-    free(series);
-    return passed ? EXIT_SUCCESS : EXIT_FAILURE;
+    RNN rnn;
+    Scaler scaler;
+    char run[RESULTS_PATH_SIZE];
+
+    if (load_path) {
+        load_params(&rnn, &scaler, load_path);
+        results_loaded_run_name(run, load_path);
+    } else if (!run_training(&rnn, &scaler, data_path, train_ratio, epochs,
+                             csv_path, check_only, run)) {
+        return EXIT_FAILURE;
+    }
+
+    if (predict_path)
+        run_prediction(&rnn, &scaler, predict_path, run);
+    return EXIT_SUCCESS;
 }

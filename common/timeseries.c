@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "results.h"
+
 #define MAX_LINE 1024
 
 /*
@@ -197,6 +199,85 @@ double scaler_restore(const Scaler *scaler, double value)
 }
 
 /*
+ * Load new data for a trained next-value predictor.
+ *
+ * Purpose: prepare the file of the --predict option with the normalization
+ * learned in training. Exits if the file is shorter than one input window.
+ *
+ * Parameters:
+ *   path   - CSV file to read
+ *   window - values in one input of the model
+ *   scaler - mean and std taken from the trained model
+ *   count  - receives the number of values
+ *
+ * Returns: the normalized series, which the caller frees.
+ */
+double *timeseries_load_new(const char *path, int window,
+                            const Scaler *scaler, int *count)
+{
+    double *series = timeseries_load(path, count);
+
+    if (*count < window) {
+        fprintf(stderr, "%s: %d values is too few for window %d\n",
+                path, *count, window);
+        exit(EXIT_FAILURE);
+    }
+    scaler_apply(scaler, series, *count);
+    return series;
+}
+
+/*
+ * Save next-value predictions as CSV, in the units of the data.
+ *
+ * Purpose: used for the test part and for --predict data. Predictions that
+ * reach past the end of the series are forecasts; when there is one, the
+ * error and the forecast are also printed.
+ *
+ * Parameters:
+ *   path             - CSV file to write
+ *   series           - normalized series
+ *   count            - length of the series
+ *   first            - position of the first predicted value
+ *   predictions      - normalized predictions of positions first, first + 1...
+ *   prediction_count - number of predictions
+ *   scaler           - restores the original scale
+ */
+void timeseries_save_predictions(const char *path, const double *series,
+                                 int count, int first,
+                                 const double *predictions,
+                                 int prediction_count, const Scaler *scaler)
+{
+    FILE *file = results_create(path);
+    double squared_error = 0.0;
+    int known = 0;
+
+    fprintf(file, "index,actual,prediction\n");
+    for (int i = 0; i < prediction_count; i++) {
+        int index = first + i;
+        double predicted = scaler_restore(scaler, predictions[i]);
+
+        fprintf(file, "%d,", index);
+        if (index < count) {
+            double actual = scaler_restore(scaler, series[index]);
+
+            fprintf(file, "%.8f", actual);
+            squared_error += (predicted - actual) * (predicted - actual);
+            known++;
+        }
+        fprintf(file, ",%.8f\n", predicted);
+    }
+    results_close(file, path);
+
+    if (known < prediction_count) {
+        if (known > 0)
+            printf("MSE on %d values (original scale): %.6f\n",
+                   known, squared_error / known);
+        printf("Next value after the data: %.6f\n",
+               scaler_restore(scaler, predictions[prediction_count - 1]));
+    }
+}
+
+/*
  * Load a series and turn it into classification samples.
  *
  * Purpose: feedforward networks have no memory, so they are shown a sliding
@@ -242,6 +323,43 @@ void change_set_load(ChangeSet *set, const char *path, int window,
 
     for (int i = 0; i < count - 1; i++)
         set->changes[i] /= set->scale;
+
+    free(values);
+}
+
+/*
+ * Load new data for a trained classifier.
+ *
+ * Purpose: prepare the file of the --predict option exactly like the training
+ * data, using the scale learned then. Every window is a sample, including the
+ * last one, whose next change is not known yet: samples 0 to
+ * sample_count - 2 have a target in changes[s + window].
+ *
+ * Parameters:
+ *   set    - receives the samples; release with change_set_free
+ *   path   - CSV file to read
+ *   window - number of past changes in one input, at least 1
+ *   scale  - divisor of the changes, taken from the trained model
+ */
+void change_set_load_new(ChangeSet *set, const char *path, int window,
+                         double scale)
+{
+    int count;
+    double *values = timeseries_load(path, &count);
+
+    if (count <= window) {
+        fprintf(stderr, "%s: %d values is too few for window %d\n",
+                path, count, window);
+        exit(EXIT_FAILURE);
+    }
+    set->window = window;
+    set->scale = scale;
+    set->sample_count = count - window;
+    set->train_count = 0;
+
+    set->changes = resize_doubles(NULL, count - 1);
+    for (int i = 0; i < count - 1; i++)
+        set->changes[i] = (values[i + 1] - values[i]) / scale;
 
     free(values);
 }

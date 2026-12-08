@@ -8,12 +8,18 @@ It is trained to predict the next value in a time series. The series is
 synthetic unless --data names a CSV file (see common/timeseries.py).
 No deep-learning framework is required.
 
+The learned parameters and test predictions are saved in the results folder
+(see common/results.py). --predict runs the model on a new series, and --load
+uses saved parameters instead of training.
+
 Install:
     python -m pip install numpy matplotlib
 
 Run:
     python rnn_numpy.py
     python rnn_numpy.py --data ../data/timeseries.csv --epochs 10
+    python rnn_numpy.py --load ../results/rnn_py_synthetic_params.txt \\
+        --predict ../data/timeseries.csv
 """
 
 import argparse
@@ -24,10 +30,22 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common.cli import positive_int  # noqa: E402
-from common.timeseries import load_series, normalize_series  # noqa: E402
+from common import results  # noqa: E402
+from common.cli import (  # noqa: E402
+    add_model_options,
+    check_load_options,
+    positive_int,
+)
+from common.timeseries import (  # noqa: E402
+    load_new_series,
+    load_series,
+    normalize_series,
+    save_series_predictions,
+)
 
 WINDOW_SIZE = 20
+# Attribute names of the weights and biases, in file order.
+PARAMETER_NAMES = ("Wxh", "Whh", "Why", "bh", "by")
 
 
 class VanillaRNN:
@@ -262,6 +280,91 @@ def make_windows(series, window_size=20):
     return inputs, targets
 
 
+def predict_series(rnn, series, first, stop):
+    """
+    Predict a range of positions of a series.
+
+    Purpose: each value is predicted from the window before it.
+
+    Args:
+        rnn: trained network
+        series: normalized 1-D array
+        first: first position to predict, at least WINDOW_SIZE
+        stop: one past the last position, at most len(series) + 1
+
+    Returns:
+        List of normalized predictions.
+    """
+
+    return [
+        rnn.predict(series[t - WINDOW_SIZE:t].reshape(-1, 1))[-1, 0]
+        for t in range(first, stop)
+    ]
+
+
+def save_params(rnn, mean, std, run):
+    """
+    Save the normalization, weights and biases.
+
+    Purpose: let a later run use the model with --load.
+
+    Args:
+        rnn: trained network
+        mean: mean of the training data
+        std: standard deviation of the training data
+        run: name of the run
+    """
+
+    entries = {"network": "rnn", "mean": mean, "std": std}
+    for name in PARAMETER_NAMES:
+        entries[name] = getattr(rnn, name)
+    results.save_params(run, entries)
+
+
+def load_params(rnn, path):
+    """
+    Load a model saved by save_params.
+
+    Purpose: the --load option.
+
+    Args:
+        rnn: network that receives the weights and biases
+        path: parameter file
+
+    Returns:
+        (mean, std) of the training data.
+    """
+
+    params = results.Params(path)
+    params.text("network", ["rnn"])
+    for name in PARAMETER_NAMES:
+        shape = getattr(rnn, name).shape
+        setattr(rnn, name, params.array(name, shape))
+    return params.number("mean"), params.number("std", 1e-300)
+
+
+def run_prediction(rnn, mean, std, data, run):
+    """
+    Run a trained network on a new series.
+
+    Purpose: the --predict option.
+
+    Args:
+        rnn: trained network
+        mean: mean of the training data
+        std: standard deviation of the training data
+        data: CSV time series
+        run: name of the run
+    """
+
+    series = load_new_series(data, WINDOW_SIZE, mean, std)
+    predictions = predict_series(rnn, series, WINDOW_SIZE, len(series) + 1)
+    save_series_predictions(
+        results.predictions_path(run, data),
+        series, WINDOW_SIZE, predictions, mean, std
+    )
+
+
 def parse_arguments():
     """
     Read the command-line options.
@@ -276,17 +379,45 @@ def parse_arguments():
     parser.add_argument("--data", type=Path, help="CSV time series to learn")
     parser.add_argument("--train-ratio", type=float, default=0.8)
     parser.add_argument("--epochs", type=positive_int, default=25)
-    return parser.parse_args()
+    add_model_options(parser)
+    args = parser.parse_args()
+    check_load_options(parser, args)
+    return args
 
 
-def main():
+def create_rnn():
     """
-    Train the RNN and report its test error.
+    Create the network used by this program.
 
-    Purpose: program entry point.
+    Purpose: training and --load need the same shape.
+
+    Returns:
+        An untrained VanillaRNN.
     """
 
-    args = parse_arguments()
+    return VanillaRNN(
+        input_size=1,
+        hidden_size=24,
+        output_size=1,
+        learning_rate=0.005,
+        seed=7,
+    )
+
+
+def run_training(rnn, args):
+    """
+    Train the RNN, report its test error and save the results.
+
+    Purpose: the mode used without --load.
+
+    Args:
+        rnn: network to train
+        args: parsed command-line options
+
+    Returns:
+        (mean, std, run name).
+    """
+
     np.random.seed(42)
 
     values = load_series(args.data) if args.data else make_dataset()
@@ -300,19 +431,7 @@ def main():
             f"{split} training, {len(series) - split} test"
         )
 
-    train_series = series[:split]
-    # The first test target needs the window that precedes it.
-    test_series = series[split - window_size:]
-
-    train_x, train_y = make_windows(train_series, window_size)
-
-    rnn = VanillaRNN(
-        input_size=1,
-        hidden_size=24,
-        output_size=1,
-        learning_rate=0.005,
-        seed=7,
-    )
+    train_x, train_y = make_windows(series[:split], window_size)
 
     epochs = args.epochs
     for epoch in range(1, epochs + 1):
@@ -330,17 +449,10 @@ def main():
         )
 
     # Predict each next value from a rolling 20-point input window.
-    context = test_series[:window_size].copy()
-    predictions = []
-
-    for actual_next in test_series[window_size:]:
-        input_window = context[-window_size:].reshape(-1, 1)
-        next_value = rnn.predict(input_window)[-1, 0]
-        predictions.append(next_value)
-        context = np.append(context, actual_next)
-
-    predictions = np.asarray(predictions)
-    actual = test_series[window_size:]
+    predictions = np.asarray(
+        predict_series(rnn, series, split, len(series))
+    )
+    actual = series[split:]
 
     # Convert predictions back to the original series scale.
     predictions_original = predictions * std + mean
@@ -348,6 +460,13 @@ def main():
 
     mse = np.mean((predictions_original - actual_original) ** 2)
     print(f"\nTest one-step-ahead MSE (original scale): {mse:.6f}")
+
+    run = results.run_name("rnn", args.data or "synthetic")
+    save_params(rnn, mean, std, run)
+    save_series_predictions(
+        results.predictions_path(run),
+        series, split, predictions, mean, std
+    )
 
     try:
         import matplotlib.pyplot as plt
@@ -363,6 +482,28 @@ def main():
         plt.show()
     except ImportError:
         print("Install matplotlib to display the prediction plot.")
+
+    return mean, std, run
+
+
+def main():
+    """
+    Train or load a network, then predict a new series if asked.
+
+    Purpose: program entry point.
+    """
+
+    args = parse_arguments()
+    rnn = create_rnn()
+
+    if args.load:
+        mean, std = load_params(rnn, args.load)
+        run = results.loaded_run_name(args.load)
+    else:
+        mean, std, run = run_training(rnn, args)
+
+    if args.predict:
+        run_prediction(rnn, mean, std, args.predict, run)
 
 
 if __name__ == "__main__":

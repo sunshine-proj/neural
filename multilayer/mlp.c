@@ -13,9 +13,14 @@
  * series (N = --window) it predicts whether the next value will rise. See
  * ../common/timeseries.h for the file format.
  *
+ * The learned parameters and predictions are saved in ../results (see
+ * ../common/results.h). --predict runs the model on new data (a truth table
+ * or a time series, matching what it learned), and --load uses saved
+ * parameters instead of training.
+ *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra mlp.c ../common/timeseries.c \
- *         ../common/logic.c ../common/cli.c -o mlp -lm
+ *         ../common/logic.c ../common/results.c ../common/cli.c -o mlp -lm
  *
  * Run:
  *     ./mlp
@@ -23,6 +28,8 @@
  *     ./mlp --seed 7                   (different initial weights)
  *     ./mlp --logic ../data/or.csv
  *     ./mlp --data ../data/timeseries.csv --window 10 --epochs 30
+ *     ./mlp --load ../results/mlp_c_timeseries_params.txt \
+ *         --predict ../data/timeseries.csv
  */
 
 #include <math.h>
@@ -32,6 +39,7 @@
 
 #include "../common/cli.h"
 #include "../common/logic.h"
+#include "../common/results.h"
 #include "../common/timeseries.h"
 
 #define LAYERS 3          /* number of weight layers */
@@ -47,6 +55,15 @@
 #define SERIES_BATCH_SIZE 32
 
 typedef enum { RELU, SIGMOID, TANH } Activation;
+
+static const char *const activation_names[] = {"relu", "sigmoid", "tanh"};
+#define ACTIVATIONS 3
+
+/* What a network was trained to do, saved with its parameters. */
+typedef struct {
+    int series;      /* 1: time-series classifier, 0: logic gate */
+    double scale;    /* time series: divisor of the changes */
+} Task;
 
 typedef struct {
     Activation activation;
@@ -482,6 +499,281 @@ static Activation parse_activation(const char *name)
 }
 
 /*
+ * Save the settings, weights and biases.
+ *
+ * Purpose: let a later run use the model with --load.
+ *
+ * Parameters:
+ *   net  - trained network
+ *   task - what it was trained to do
+ *   run  - name of the run
+ */
+static void save_params(const MLP *net, const Task *task, const char *run)
+{
+    char path[RESULTS_PATH_SIZE];
+
+    results_params_path(path, run);
+
+    FILE *file = results_create(path);
+    params_write_text(file, "network", "mlp");
+    params_write_text(file, "activation", activation_names[net->activation]);
+    params_write_text(file, "task", task->series ? "series" : "logic");
+    if (task->series) {
+        double window = net->sizes[0];
+
+        params_write_matrix(file, "window", &window, 1, 1, 0);
+        params_write_matrix(file, "scale", &task->scale, 1, 1, 0);
+    }
+    for (int l = 0; l < LAYERS; l++) {
+        char name[16];
+
+        snprintf(name, sizeof(name), "weights%d", l + 1);
+        params_write_matrix(file, name, &net->weights[l][0][0],
+                            net->sizes[l], net->sizes[l + 1], MAX_WIDTH);
+        snprintf(name, sizeof(name), "biases%d", l + 1);
+        params_write_matrix(file, name, net->biases[l],
+                            1, net->sizes[l + 1], 0);
+    }
+    results_close(file, path);
+}
+
+/*
+ * Load a network saved by save_params.
+ *
+ * Purpose: the --load option.
+ *
+ * Parameters:
+ *   net  - receives the network
+ *   task - receives what it was trained to do
+ *   path - parameter file
+ */
+static void load_params(MLP *net, Task *task, const char *path)
+{
+    ParamsReader reader;
+    char word[16];
+    int window = LOGIC_INPUTS;
+
+    params_open(&reader, path);
+    params_expect(&reader, "network", "mlp");
+    params_read_text(&reader, "activation", word, sizeof(word));
+
+    int activation = 0;
+    while (activation < ACTIVATIONS
+           && strcmp(word, activation_names[activation]) != 0)
+        activation++;
+    if (activation == ACTIVATIONS)
+        params_fail(&reader, "unknown activation", word);
+
+    params_read_text(&reader, "task", word, sizeof(word));
+    task->series = strcmp(word, "series") == 0;
+    if (!task->series && strcmp(word, "logic") != 0)
+        params_fail(&reader, "unknown task", word);
+    task->scale = 1.0;
+    if (task->series) {
+        window = (int)params_read_number(&reader, "window", 1, MAX_WINDOW);
+        task->scale = params_read_number(&reader, "scale", 1e-300, 1e300);
+    }
+
+    mlp_init(net, window, (Activation)activation);
+    for (int l = 0; l < LAYERS; l++) {
+        char name[16];
+
+        snprintf(name, sizeof(name), "weights%d", l + 1);
+        params_read_matrix(&reader, name, &net->weights[l][0][0],
+                           net->sizes[l], net->sizes[l + 1], MAX_WIDTH);
+        snprintf(name, sizeof(name), "biases%d", l + 1);
+        params_read_matrix(&reader, name, net->biases[l],
+                           1, net->sizes[l + 1], 0);
+    }
+    params_close(&reader);
+}
+
+/*
+ * Classify logic samples and save the results.
+ *
+ * Purpose: used for the training table and for --predict data.
+ *
+ * Parameters:
+ *   net     - trained network
+ *   samples - rows to classify
+ *   run     - name of the run
+ *   data    - the --predict file, or NULL for the training table
+ */
+static void save_logic_predictions(const MLP *net,
+                                   const LogicSamples *samples,
+                                   const char *run, const char *data)
+{
+    double *outputs = malloc((size_t)samples->count * sizeof(double));
+    int *classes = malloc((size_t)samples->count * sizeof(int));
+    char path[RESULTS_PATH_SIZE];
+    Pass pass;
+
+    if (!outputs || !classes) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    for (int s = 0; s < samples->count; s++) {
+        outputs[s] = forward(net, samples->inputs + s * LOGIC_INPUTS, &pass);
+        classes[s] = outputs[s] >= 0.5;
+    }
+
+    results_predictions_path(path, run, data);
+    logic_save_predictions(path, samples, outputs, classes);
+    if (data)
+        logic_print_accuracy(samples, classes);
+
+    free(outputs);
+    free(classes);
+}
+
+/*
+ * Classify time-series windows and save the results.
+ *
+ * Purpose: used for the test samples and for --predict data. The index
+ * column is the position in the data file of the predicted value.
+ *
+ * Parameters:
+ *   net      - trained network
+ *   set      - windows of the data file
+ *   first    - first sample to classify
+ *   labelled - samples below this number have a known next change
+ *   path     - CSV file to write
+ */
+static void save_series_predictions(const MLP *net, const ChangeSet *set,
+                                    int first, int labelled,
+                                    const char *path)
+{
+    static const char *const names[] = {"no rise", "rise"};
+    FILE *file = results_create(path);
+    int correct = 0;
+    Pass pass;
+
+    fprintf(file, "index,probability,predicted,actual\n");
+    for (int s = first; s < set->sample_count; s++) {
+        double probability = forward(net, set->changes + s, &pass);
+        int predicted = probability >= 0.5;
+
+        fprintf(file, "%d,%.6f,%s,", s + set->window + 1, probability,
+                names[predicted]);
+        if (s < labelled) {
+            int actual = set->changes[s + set->window] > 0.0;
+
+            fprintf(file, "%s", names[actual]);
+            correct += predicted == actual;
+        }
+        fprintf(file, "\n");
+    }
+    results_close(file, path);
+
+    /* A last sample without a label is the forecast beyond the data. */
+    if (labelled < set->sample_count) {
+        if (labelled > first)
+            printf("Accuracy on %d samples: %.2f %%\n", labelled - first,
+                   100.0 * correct / (labelled - first));
+        printf("Next value after the data: %s\n",
+               names[forward(net, set->changes + labelled, &pass) >= 0.5]);
+    }
+}
+
+/*
+ * Train on a truth table or a time series and save the results.
+ *
+ * Purpose: the mode used without --load.
+ *
+ * Parameters:
+ *   net         - network to train
+ *   task        - receives what it was trained to do
+ *   activation  - hidden-layer activation
+ *   logic_path  - truth table file, or NULL for the built-in XOR gate
+ *   data_path   - time series, or NULL to learn a truth table
+ *   window      - time series: changes per input
+ *   epochs      - time series: passes over the data
+ *   train_ratio - time series: fraction used for training
+ *   run         - receives the name of the run, RESULTS_PATH_SIZE bytes
+ */
+static void run_training(MLP *net, Task *task, Activation activation,
+                         const char *logic_path, const char *data_path,
+                         int window, int epochs, double train_ratio,
+                         char *run)
+{
+    char path[RESULTS_PATH_SIZE];
+
+    task->series = data_path != NULL;
+    task->scale = 1.0;
+
+    if (!data_path) {
+        /* Built-in training data: the XOR logic gate */
+        LogicTable table = {
+            4,
+            {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
+            {0, 1, 1, 0}
+        };
+        if (logic_path)
+            logic_load(&table, logic_path);
+
+        mlp_init(net, LOGIC_INPUTS, activation);
+        run_logic(net, &table);
+
+        LogicSamples samples = {table.count, 1, &table.inputs[0][0],
+                                table.targets};
+        results_run_name(run, "mlp", logic_path ? logic_path : "xor");
+        printf("\n");
+        save_params(net, task, run);
+        save_logic_predictions(net, &samples, run, NULL);
+        return;
+    }
+
+    ChangeSet set;
+    change_set_load(&set, data_path, window, train_ratio);
+    printf("Data: %s | %d training, %d test samples\n", data_path,
+           set.train_count, set.sample_count - set.train_count);
+
+    mlp_init(net, window, activation);
+    run_series(net, &set, epochs);
+
+    task->scale = set.scale;
+    results_run_name(run, "mlp", data_path);
+    printf("\n");
+    save_params(net, task, run);
+    results_predictions_path(path, run, NULL);
+    save_series_predictions(net, &set, set.train_count, set.sample_count,
+                            path);
+    change_set_free(&set);
+}
+
+/*
+ * Run a trained network on a new data set.
+ *
+ * Purpose: the --predict option.
+ *
+ * Parameters:
+ *   net  - trained network
+ *   task - what it was trained to do, which decides the file format
+ *   data - new data file
+ *   run  - name of the run
+ */
+static void run_prediction(const MLP *net, const Task *task, const char *data,
+                           const char *run)
+{
+    if (!task->series) {
+        LogicSamples samples;
+
+        logic_samples_load(&samples, data, 1);
+        save_logic_predictions(net, &samples, run, data);
+        logic_samples_free(&samples);
+        return;
+    }
+
+    ChangeSet set;
+    char path[RESULTS_PATH_SIZE];
+
+    change_set_load_new(&set, data, net->sizes[0], task->scale);
+    results_predictions_path(path, run, data);
+    save_series_predictions(net, &set, 0, set.sample_count - 1, path);
+    change_set_free(&set);
+}
+
+/*
  * Parse the options and run the logic or the time-series task.
  *
  * Purpose: program entry point.
@@ -498,6 +790,9 @@ int main(int argc, char **argv)
     unsigned seed = 42;
     const char *data_path = NULL;
     const char *logic_path = NULL;
+    const char *load_path = NULL;
+    const char *predict_path = NULL;
+    int training_option = 0;
     int window = DEFAULT_WINDOW, epochs = DEFAULT_SERIES_EPOCHS;
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int series_option = 0;
@@ -506,6 +801,16 @@ int main(int argc, char **argv)
         const char *name = argv[a];
         const char *value = a + 1 < argc ? argv[a + 1] : NULL;
 
+        if (value && strcmp(name, "--load") == 0) {
+            load_path = value;
+            continue;
+        }
+        if (value && strcmp(name, "--predict") == 0) {
+            predict_path = value;
+            continue;
+        }
+
+        training_option = 1;
         if (value && strcmp(name, "--activation") == 0) {
             activation = parse_activation(value);
         } else if (value && strcmp(name, "--seed") == 0) {
@@ -528,8 +833,10 @@ int main(int argc, char **argv)
                     "Usage: %s [--activation relu|sigmoid|tanh] [--seed N]\n"
                     "          [--logic FILE.csv]\n"
                     "          [--data FILE.csv [--window N] [--epochs N]\n"
-                    "           [--train-ratio X]]\n",
-                    argv[0]);
+                    "           [--train-ratio X]]\n"
+                    "          [--predict FILE.csv]\n"
+                    "       %s --load PARAMS --predict FILE.csv\n",
+                    argv[0], argv[0]);
             return EXIT_FAILURE;
         }
     }
@@ -544,32 +851,25 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    srand(seed);
-    MLP net;
-
-    if (!data_path) {
-        /* Built-in training data: the XOR logic gate */
-        LogicTable table = {
-            4,
-            {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
-            {0, 1, 1, 0}
-        };
-        if (logic_path)
-            logic_load(&table, logic_path);
-
-        mlp_init(&net, LOGIC_INPUTS, activation);
-        run_logic(&net, &table);
-        return EXIT_SUCCESS;
+    if (load_path && (training_option || !predict_path)) {
+        fprintf(stderr, "Use --load together with --predict only\n");
+        return EXIT_FAILURE;
     }
 
-    ChangeSet set;
-    change_set_load(&set, data_path, window, train_ratio);
-    printf("Data: %s | %d training, %d test samples\n", data_path,
-           set.train_count, set.sample_count - set.train_count);
+    srand(seed);
+    MLP net;
+    Task task;
+    char run[RESULTS_PATH_SIZE];
 
-    mlp_init(&net, window, activation);
-    run_series(&net, &set, epochs);
+    if (load_path) {
+        load_params(&net, &task, load_path);
+        results_loaded_run_name(run, load_path);
+    } else {
+        run_training(&net, &task, activation, logic_path, data_path,
+                     window, epochs, train_ratio, run);
+    }
 
-    change_set_free(&set);
+    if (predict_path)
+        run_prediction(&net, &task, predict_path, run);
     return EXIT_SUCCESS;
 }

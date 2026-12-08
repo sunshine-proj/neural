@@ -37,7 +37,8 @@ starts from the project root.
 
 ```sh
 cd single_perceptron
-gcc -std=c99 -O2 -Wall -Wextra perceptron.c ../common/logic.c -o perceptron
+gcc -std=c99 -O2 -Wall -Wextra perceptron.c ../common/logic.c \
+    ../common/results.c -o perceptron -lm
 ./perceptron                           # learn AND
 ./perceptron --logic ../data/or.csv
 python perceptron.py
@@ -49,7 +50,7 @@ python perceptron.py --logic ../data/or.csv
 ```sh
 cd dual_perceptron
 gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c ../common/logic.c \
-    ../common/cli.c -o xor_2_2_1 -lm
+    ../common/results.c ../common/cli.c -o xor_2_2_1 -lm
 ./xor_2_2_1                           # learn XOR
 ./xor_2_2_1 --logic ../data/and.csv
 ./xor_2_2_1 --seed 3                  # different initial weights
@@ -62,7 +63,7 @@ python xor_2_2_1.py --logic ../data/and.csv
 ```sh
 cd multilayer
 gcc -std=c99 -O2 -Wall -Wextra mlp.c ../common/timeseries.c ../common/logic.c \
-    ../common/cli.c -o mlp -lm
+    ../common/results.c ../common/cli.c -o mlp -lm
 ./mlp                                  # learn XOR
 ./mlp --data ../data/timeseries.csv    # classify a time series
 ./mlp --logic ../data/or.csv
@@ -94,7 +95,7 @@ With ReLU, XOR often fails to train because some initial weights get stuck. Use
 ```sh
 cd deep_nn
 gcc -std=c99 -O2 -Wall -Wextra dnn.c ../common/timeseries.c ../common/logic.c \
-    ../common/cli.c -o dnn -lm
+    ../common/results.c ../common/cli.c -o dnn -lm
 ./dnn                                  # learn XOR and AND
 ./dnn --data ../data/timeseries.csv    # classify a time series
 ./dnn --logic ../data/or.csv
@@ -112,7 +113,7 @@ network has one output instead of two.
 ```sh
 cd rnn
 gcc -std=c99 -O2 -Wall -Wextra rnn_numpy.c ../common/timeseries.c \
-    ../common/cli.c -o rnn_numpy -lm
+    ../common/results.c ../common/cli.c -o rnn_numpy -lm
 ./rnn_numpy                            # synthetic series
 ./rnn_numpy --data ../data/timeseries.csv
 python rnn_numpy.py
@@ -126,7 +127,7 @@ python simple_rnn_numpy.py --data ../data/timeseries.csv --epochs 5
 | `--data FILE` | time series to learn | synthetic |
 | `--train-ratio X` | fraction used for training | 0.8 |
 | `--epochs N` | training passes | 25 (`simple_rnn_numpy.py`: 30) |
-| `--csv FILE` | save test predictions (C only) | none |
+| `--csv FILE` | also save test predictions to this file (C only) | none |
 | `--grad-check` | verify gradients, no training (C only) | off |
 
 The Python programs take much longer than the C one on large files. Both show
@@ -137,7 +138,7 @@ a plot at the end if a display is available.
 ```sh
 cd lstm
 gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c ../common/timeseries.c \
-    ../common/cli.c -o lstm_gru -lm
+    ../common/results.c ../common/cli.c -o lstm_gru -lm
 ./lstm_gru                             # train both models
 ./lstm_gru --model gru --epochs 10
 python lstm_gru.py
@@ -172,10 +173,12 @@ dataset/
 ```sh
 cd convolutional_nn
 gcc -std=c99 -O3 -march=native -Wall -Wextra cnn_classifier.c \
-    -o cnn_classifier -lm
+    ../common/results.c -o cnn_classifier -lm
 ./cnn_classifier --data-dir ./dataset --epochs 15
-./cnn_classifier --predict image.ppm --model cnn_model.bin
+./cnn_classifier --load ../results/cnn_c_dataset_params.bin --predict image.ppm
 python cnn_classifier.py --data-dir ./dataset --epochs 15
+python cnn_classifier.py --load ../results/cnn_py_dataset_params.pth \
+    --predict new_images/
 ```
 
 The C build above reads only PPM (P6) images. For JPG, PNG and BMP, put
@@ -183,8 +186,56 @@ The C build above reads only PPM (P6) images. For JPG, PNG and BMP, put
 add `-DUSE_STB` to the compile command.
 
 Both versions also accept `--batch-size`, `--learning-rate` and `--output`
-(where to save the model). Python additionally has `--workers`. The two model
+(where to save the model instead of `results/`). Python additionally has
+`--workers`. `--model` still works as another name for `--load`. The two model
 file formats are not interchangeable.
+
+`--predict` takes one image or a folder, searched with its subfolders. Images
+inside a folder named after a class count towards the reported accuracy.
+
+## Saving, loading and predicting
+
+Every program saves what it learned and what it predicted in `results/`, and
+accepts the same two options:
+
+| Option | Meaning |
+| --- | --- |
+| `--predict FILE` | run the model on a new data set |
+| `--load PARAMS` | use saved parameters instead of training |
+
+`--load` needs `--predict` and takes no training options. `--predict` can also
+be given while training.
+
+```sh
+cd multilayer
+./mlp --logic ../data/or.csv --predict ../data/or_test.csv   # train, then use
+./mlp --load ../results/mlp_c_or_params.txt \
+    --predict ../data/or_test.csv                            # use again
+```
+
+A run is named after the network, the language and the training data, such as
+`mlp_c_or`. Running it again overwrites its files.
+
+| File in `results/` | Content |
+| --- | --- |
+| `<run>_params.txt` | learned parameters and the settings needed to use them (CNN: `.bin` or `.pth`) |
+| `<run>_predictions.csv` | results on the training table, the test part of the series or the validation images |
+| `<run>_on_<data>_predictions.csv` | results on the `--predict` data |
+
+The file given to `--predict` must match what the model learned:
+
+- **Logic models** read `x1,x2` or `x1,x2,target` rows. Inputs may be any
+  number from 0 to 1. Accuracy is printed when targets are present. The deep
+  network's default XOR and AND model has two outputs, so it takes `x1,x2` or
+  `x1,x2,xor,and`.
+- **Time-series models** read a time-series file and prepare it with the
+  scaling learned in training. The CSV has one row per predicted position,
+  `index` counting the values of the file from 0. Its last row is the forecast
+  of the value after the end of the file.
+
+Parameter files can be moved between the C and Python versions of the
+perceptron, 2-2-1, multilayer, deep and vanilla RNN networks. LSTM, GRU and
+CNN files cannot, and `simple_rnn_numpy.py` has no C version.
 
 ## Time-series files
 
@@ -228,8 +279,8 @@ own table in the same format, with every field 0 or 1.
 
 `data/and_test.csv`, `data/or_test.csv` and `data/xor_test.csv` each hold 100
 test samples with fractional inputs from 0 to 1. The target is the gate applied
-to the inputs after rounding at 0.5 (0.5 and above counts as 1). No program
-reads them yet: `--logic` accepts only 0 and 1 and trains on what it reads.
+to the inputs after rounding at 0.5 (0.5 and above counts as 1). Use them with
+`--predict`; `--logic` accepts only 0 and 1 and trains on what it reads.
 
 ## Contributing
 

@@ -15,12 +15,18 @@ The network uses:
 Training uses Backpropagation Through Time (BPTT), mean squared error,
 SGD, and global gradient clipping.
 
+The learned parameters and test predictions are saved in the results folder
+(see common/results.py). --predict runs the model on a new series, and --load
+uses saved parameters instead of training.
+
 Requirements:
     pip install numpy matplotlib
 
 Run:
     python simple_rnn_numpy.py
     python simple_rnn_numpy.py --data ../data/timeseries.csv --epochs 10
+    python simple_rnn_numpy.py --load ../results/simple_rnn_py_sine_params.txt \\
+        --predict ../data/timeseries.csv
 """
 
 import argparse
@@ -32,10 +38,22 @@ import matplotlib.pyplot as plt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common.cli import positive_int  # noqa: E402
-from common.timeseries import load_series, normalize_series  # noqa: E402
+from common import results  # noqa: E402
+from common.cli import (  # noqa: E402
+    add_model_options,
+    check_load_options,
+    positive_int,
+)
+from common.timeseries import (  # noqa: E402
+    load_new_series,
+    load_series,
+    normalize_series,
+    save_series_predictions,
+)
 
 SEQUENCE_LENGTH = 25
+# Attribute names of the weights and biases, in file order.
+PARAMETER_NAMES = ("W_xh", "W_hh", "W_hy", "b_h", "b_y")
 
 
 class SimpleRNN:
@@ -238,6 +256,91 @@ def make_windows(values, sequence_length):
     return np.asarray(inputs), np.asarray(targets)
 
 
+def predict_series(rnn, series, first, stop):
+    """
+    Predict a range of positions of a series.
+
+    Purpose: each value is predicted from the window before it.
+
+    Args:
+        rnn: trained network
+        series: normalized 1-D array
+        first: first position to predict, at least SEQUENCE_LENGTH
+        stop: one past the last position, at most len(series) + 1
+
+    Returns:
+        List of normalized predictions.
+    """
+
+    return [
+        rnn.predict(series[t - SEQUENCE_LENGTH:t].reshape(-1, 1))[-1, 0]
+        for t in range(first, stop)
+    ]
+
+
+def save_params(rnn, mean, std, run):
+    """
+    Save the normalization, weights and biases.
+
+    Purpose: let a later run use the model with --load.
+
+    Args:
+        rnn: trained network
+        mean: mean of the training data
+        std: standard deviation of the training data
+        run: name of the run
+    """
+
+    entries = {"network": "simple_rnn", "mean": mean, "std": std}
+    for name in PARAMETER_NAMES:
+        entries[name] = getattr(rnn, name)
+    results.save_params(run, entries)
+
+
+def load_params(rnn, path):
+    """
+    Load a model saved by save_params.
+
+    Purpose: the --load option.
+
+    Args:
+        rnn: network that receives the weights and biases
+        path: parameter file
+
+    Returns:
+        (mean, std) of the training data.
+    """
+
+    params = results.Params(path)
+    params.text("network", ["simple_rnn"])
+    for name in PARAMETER_NAMES:
+        shape = getattr(rnn, name).shape
+        setattr(rnn, name, params.array(name, shape))
+    return params.number("mean"), params.number("std", 1e-300)
+
+
+def run_prediction(rnn, mean, std, data, run):
+    """
+    Run a trained network on a new series.
+
+    Purpose: the --predict option.
+
+    Args:
+        rnn: trained network
+        mean: mean of the training data
+        std: standard deviation of the training data
+        data: CSV time series
+        run: name of the run
+    """
+
+    series = load_new_series(data, SEQUENCE_LENGTH, mean, std)
+    predictions = predict_series(rnn, series, SEQUENCE_LENGTH, len(series) + 1)
+    save_series_predictions(
+        results.predictions_path(run, data),
+        series, SEQUENCE_LENGTH, predictions, mean, std
+    )
+
+
 def parse_arguments():
     """
     Read the command-line options.
@@ -252,21 +355,49 @@ def parse_arguments():
     parser.add_argument("--data", type=Path, help="CSV time series to learn")
     parser.add_argument("--train-ratio", type=float, default=0.8)
     parser.add_argument("--epochs", type=positive_int, default=30)
-    return parser.parse_args()
+    add_model_options(parser)
+    args = parser.parse_args()
+    check_load_options(parser, args)
+    return args
 
 
-def main():
+def create_rnn():
     """
-    Train the RNN, then plot one test sequence.
+    Create the network used by this program.
 
-    Purpose: program entry point.
+    Purpose: training and --load need the same shape.
+
+    Returns:
+        An untrained SimpleRNN.
     """
 
-    args = parse_arguments()
+    return SimpleRNN(
+        input_size=1,
+        hidden_size=16,
+        output_size=1,
+        learning_rate=0.01,
+        seed=7,
+    )
+
+
+def run_training(rnn, args):
+    """
+    Train the RNN, save the results and plot one test sequence.
+
+    Purpose: the mode used without --load.
+
+    Args:
+        rnn: network to train
+        args: parsed command-line options
+
+    Returns:
+        (mean, std, run name).
+    """
+
     np.random.seed(42)
 
     values = load_series(args.data) if args.data else make_sine_data()
-    series, split, _, _ = normalize_series(
+    series, split, mean, std = normalize_series(
         values, args.train_ratio, SEQUENCE_LENGTH
     )
 
@@ -274,14 +405,6 @@ def main():
     X_train, Y_train = make_windows(series[:split], SEQUENCE_LENGTH)
     X_test, Y_test = make_windows(
         series[split - SEQUENCE_LENGTH:], SEQUENCE_LENGTH
-    )
-
-    rnn = SimpleRNN(
-        input_size=1,
-        hidden_size=16,
-        output_size=1,
-        learning_rate=0.01,
-        seed=7,
     )
 
     epochs = args.epochs
@@ -306,6 +429,13 @@ def main():
                 f"test loss: {np.mean(test_losses):.6f}"
             )
 
+    run = results.run_name("simple_rnn", args.data or "sine")
+    save_params(rnn, mean, std, run)
+    save_series_predictions(
+        results.predictions_path(run), series, split,
+        predict_series(rnn, series, split, len(series)), mean, std
+    )
+
     # Plot one held-out sequence and the model's next-step predictions.
     sample_x = X_test[0]
     sample_y = Y_test[0]
@@ -326,6 +456,27 @@ def main():
     # after a supplied sequence.
     next_value = rnn.predict(sample_x)[-1, 0]
     print(f"Prediction after the final input step: {next_value:.4f}")
+    return mean, std, run
+
+
+def main():
+    """
+    Train or load a network, then predict a new series if asked.
+
+    Purpose: program entry point.
+    """
+
+    args = parse_arguments()
+    rnn = create_rnn()
+
+    if args.load:
+        mean, std = load_params(rnn, args.load)
+        run = results.loaded_run_name(args.load)
+    else:
+        mean, std, run = run_training(rnn, args)
+
+    if args.predict:
+        run_prediction(rnn, mean, std, args.predict, run)
 
 
 if __name__ == "__main__":

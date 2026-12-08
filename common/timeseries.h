@@ -36,6 +36,14 @@ void scaler_apply(const Scaler *scaler, double *values, int count);
 double scaler_restore(const Scaler *scaler, double value);
 void change_set_load(ChangeSet *set, const char *path, int window,
                      double train_ratio);
+void change_set_load_new(ChangeSet *set, const char *path, int window,
+                         double scale);
+double *timeseries_load_new(const char *path, int window,
+                            const Scaler *scaler, int *count);
+void timeseries_save_predictions(const char *path, const double *series,
+                                 int count, int first,
+                                 const double *predictions,
+                                 int prediction_count, const Scaler *scaler);
 void change_set_free(ChangeSet *set);
 
 #endif

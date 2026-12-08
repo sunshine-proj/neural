@@ -8,14 +8,20 @@
  * Trained with full-batch gradient descent on a binary cross-entropy loss. It
  * learns XOR, or a truth table given with --logic (see ../common/logic.h).
  *
+ * The learned parameters and predictions are saved in ../results (see
+ * ../common/results.h). --predict runs the model on new data, and --load uses
+ * saved parameters instead of training.
+ *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c ../common/logic.c \
- *         ../common/cli.c -o xor_2_2_1 -lm
+ *         ../common/results.c ../common/cli.c -o xor_2_2_1 -lm
  *
  * Run:
  *     ./xor_2_2_1
  *     ./xor_2_2_1 --seed 3      (different initial weights)
  *     ./xor_2_2_1 --logic ../data/and.csv
+ *     ./xor_2_2_1 --load ../results/xor_2_2_1_c_xor_params.txt \
+ *         --predict ../data/xor_test.csv
  */
 
 #include <math.h>
@@ -25,6 +31,7 @@
 
 #include "../common/cli.h"
 #include "../common/logic.h"
+#include "../common/results.h"
 
 #define INPUTS LOGIC_INPUTS
 #define HIDDEN 2
@@ -248,7 +255,127 @@ static void print_results(const Network *net, const LogicTable *table,
 }
 
 /*
- * Train on a truth table and print the results.
+ * Save the weights and biases.
+ *
+ * Purpose: let a later run use the model with --load.
+ *
+ * Parameters:
+ *   net - trained network
+ *   run - name of the run
+ */
+static void save_params(const Network *net, const char *run)
+{
+    char path[RESULTS_PATH_SIZE];
+
+    results_params_path(path, run);
+
+    FILE *file = results_create(path);
+    params_write_text(file, "network", "xor_2_2_1");
+    params_write_matrix(file, "W1", &net->W1[0][0], HIDDEN, INPUTS, INPUTS);
+    params_write_matrix(file, "b1", net->b1, 1, HIDDEN, 0);
+    params_write_matrix(file, "W2", net->W2, 1, HIDDEN, 0);
+    params_write_matrix(file, "b2", &net->b2, 1, 1, 0);
+    results_close(file, path);
+}
+
+/*
+ * Load the weights and biases saved by save_params.
+ *
+ * Purpose: the --load option.
+ *
+ * Parameters:
+ *   net  - receives the parameters
+ *   path - parameter file
+ */
+static void load_params(Network *net, const char *path)
+{
+    ParamsReader reader;
+
+    params_open(&reader, path);
+    params_expect(&reader, "network", "xor_2_2_1");
+    params_read_matrix(&reader, "W1", &net->W1[0][0], HIDDEN, INPUTS, INPUTS);
+    params_read_matrix(&reader, "b1", net->b1, 1, HIDDEN, 0);
+    params_read_matrix(&reader, "W2", net->W2, 1, HIDDEN, 0);
+    params_read_matrix(&reader, "b2", &net->b2, 1, 1, 0);
+    params_close(&reader);
+}
+
+/*
+ * Classify samples and save the results.
+ *
+ * Purpose: used for the training table and for --predict data.
+ *
+ * Parameters:
+ *   net     - trained network
+ *   samples - rows to classify
+ *   run     - name of the run
+ *   data    - the --predict file, or NULL for the training table
+ */
+static void save_predictions(const Network *net, const LogicSamples *samples,
+                             const char *run, const char *data)
+{
+    double *outputs = malloc((size_t)samples->count * sizeof(double));
+    int *classes = malloc((size_t)samples->count * sizeof(int));
+    char path[RESULTS_PATH_SIZE];
+
+    if (!outputs || !classes) {
+        fprintf(stderr, "Out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    for (int s = 0; s < samples->count; s++) {
+        double a1[HIDDEN];
+
+        outputs[s] = forward(net, samples->inputs + s * INPUTS, a1);
+        classes[s] = outputs[s] >= 0.5;
+    }
+
+    results_predictions_path(path, run, data);
+    logic_save_predictions(path, samples, outputs, classes);
+    if (data)
+        logic_print_accuracy(samples, classes);
+
+    free(outputs);
+    free(classes);
+}
+
+/*
+ * Train on a truth table, report and save the results.
+ *
+ * Purpose: the mode used without --load.
+ *
+ * Parameters:
+ *   net        - network to train
+ *   logic_path - truth table file, or NULL for the built-in XOR gate
+ *   seed       - random seed for the initial weights
+ *   run        - receives the name of the run, RESULTS_PATH_SIZE bytes
+ */
+static void run_training(Network *net, const char *logic_path, unsigned seed,
+                         char *run)
+{
+    /* Built-in training data: the XOR logic gate */
+    LogicTable table = {
+        4,
+        {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
+        {0, 1, 1, 0}
+    };
+    if (logic_path)
+        logic_load(&table, logic_path);
+
+    srand(seed);
+    network_init(net);
+    train(net, &table);
+    print_results(net, &table, logic_path ? "Results" : "XOR results");
+
+    LogicSamples samples = {table.count, 1, &table.inputs[0][0],
+                            table.targets};
+    results_run_name(run, "xor_2_2_1", logic_path ? logic_path : "xor");
+    printf("\n");
+    save_params(net, run);
+    save_predictions(net, &samples, run, NULL);
+}
+
+/*
+ * Train or load a network, then classify new data if asked.
  *
  * Purpose: program entry point.
  *
@@ -264,6 +391,9 @@ int main(int argc, char **argv)
      * the same number, and with 7 training gets stuck at 50% accuracy. */
     unsigned seed = 42;
     const char *logic_path = NULL;
+    const char *load_path = NULL;
+    const char *predict_path = NULL;
+    int training_option = 0;
 
     for (int a = 1; a < argc; a += 2) {
         const char *name = argv[a];
@@ -271,30 +401,44 @@ int main(int argc, char **argv)
 
         if (value && strcmp(name, "--seed") == 0) {
             seed = (unsigned)cli_number(name, value, 0, 4294967295.0);
+            training_option = 1;
         } else if (value && strcmp(name, "--logic") == 0) {
             logic_path = value;
+            training_option = 1;
+        } else if (value && strcmp(name, "--load") == 0) {
+            load_path = value;
+        } else if (value && strcmp(name, "--predict") == 0) {
+            predict_path = value;
         } else {
-            fprintf(stderr, "Usage: %s [--seed N] [--logic FILE.csv]\n",
-                    argv[0]);
+            fprintf(stderr,
+                    "Usage: %s [--seed N] [--logic FILE.csv]\n"
+                    "          [--predict FILE.csv]\n"
+                    "       %s --load PARAMS --predict FILE.csv\n",
+                    argv[0], argv[0]);
             return EXIT_FAILURE;
         }
     }
-
-    /* Built-in training data: the XOR logic gate */
-    LogicTable table = {
-        4,
-        {{0, 0}, {0, 1}, {1, 0}, {1, 1}},
-        {0, 1, 1, 0}
-    };
-    if (logic_path)
-        logic_load(&table, logic_path);
-
-    srand(seed);
+    if (load_path && (training_option || !predict_path)) {
+        fprintf(stderr, "Use --load together with --predict only\n");
+        return EXIT_FAILURE;
+    }
 
     Network net;
-    network_init(&net);
-    train(&net, &table);
-    print_results(&net, &table, logic_path ? "Results" : "XOR results");
+    char run[RESULTS_PATH_SIZE];
 
+    if (load_path) {
+        load_params(&net, load_path);
+        results_loaded_run_name(run, load_path);
+    } else {
+        run_training(&net, logic_path, seed, run);
+    }
+
+    if (predict_path) {
+        LogicSamples samples;
+
+        logic_samples_load(&samples, predict_path, 1);
+        save_predictions(&net, &samples, run, predict_path);
+        logic_samples_free(&samples);
+    }
     return EXIT_SUCCESS;
 }

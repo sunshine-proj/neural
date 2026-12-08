@@ -4,9 +4,15 @@ Single perceptron implemented with NumPy.
 Trained on the AND logic gate, or on a truth table given with --logic (see
 common/logic.py). A single perceptron cannot learn XOR.
 
+The learned parameters and predictions are saved in the results folder (see
+common/results.py). --predict runs the model on new data, and --load uses
+saved parameters instead of training.
+
 Run:
     python perceptron.py
-    python perceptron.py --logic ../data/or.csv
+    python perceptron.py --logic ../data/or.csv --predict ../data/or_test.csv
+    python perceptron.py --load ../results/perceptron_py_or_params.txt \\
+        --predict ../data/or_test.csv
 """
 
 import argparse
@@ -17,7 +23,14 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from common.logic import load_logic  # noqa: E402
+from common import results  # noqa: E402
+from common.cli import add_model_options, check_load_options  # noqa: E402
+from common.logic import (  # noqa: E402
+    load_logic,
+    load_new_samples,
+    print_accuracy,
+    save_predictions,
+)
 
 
 class Perceptron:
@@ -195,50 +208,91 @@ class Perceptron:
 # MAIN PROGRAM
 # ======================================================
 
-def load_samples():
+def save_params(nn, run):
     """
-    Choose the training data from the command line.
+    Save the weights and bias.
 
-    Purpose: use the --logic file, or the built-in AND gate.
+    Purpose: let a later run use the model with --load.
+
+    Args:
+        nn: trained perceptron
+        run: name of the run
+    """
+
+    results.save_params(run, {
+        "network": "perceptron",
+        "weights": nn.weights,
+        "bias": nn.bias,
+    })
+
+
+def load_params(nn, path):
+    """
+    Load the weights and bias saved by save_params.
+
+    Purpose: the --load option.
+
+    Args:
+        nn: perceptron that receives them
+        path: parameter file
+    """
+
+    params = results.Params(path)
+    params.text("network", ["perceptron"])
+    nn.weights = params.array("weights", (nn.input_size,))
+    nn.bias = params.number("bias")
+
+
+def classify(nn, X, targets, run, data=None):
+    """
+    Classify samples and save the results.
+
+    Purpose: used for the training table and for --predict data.
+
+    Args:
+        nn: trained perceptron
+        X: inputs, shape (rows, 2)
+        targets: shape (rows, 1), or None
+        run: name of the run
+        data: the --predict file, or None for the training table
+    """
+
+    sums = np.array([[nn.weighted_sum(x)] for x in X])
+    classes = np.array([[nn.predict(x)] for x in X])
+
+    save_predictions(
+        results.predictions_path(run, data), X, sums, classes, targets
+    )
+    if data:
+        print_accuracy(classes, targets)
+
+
+def run_training(nn, logic_path):
+    """
+    Train on a truth table, report and save the results.
+
+    Purpose: the mode used without --load.
+
+    Args:
+        nn: perceptron to train
+        logic_path: truth table file, or None for the built-in AND gate
 
     Returns:
-        (X, y) integer arrays.
+        The name of the run.
     """
 
-    parser = argparse.ArgumentParser(description="Train a perceptron.")
-    parser.add_argument("--logic", type=Path, help="truth table to learn")
-    args = parser.parse_args()
-
-    if args.logic:
-        X, y = load_logic(args.logic)
-        return X.astype(int), y.astype(int)
-
-    # Built-in training data: the AND logic gate
-    X = np.array([
-        [0, 0],
-        [0, 1],
-        [1, 0],
-        [1, 1]
-    ])
-    y = np.array([0, 0, 0, 1])
-    return X, y
-
-
-def main():
-    """
-    Train on a truth table and print the results.
-
-    Purpose: program entry point.
-    """
-
-    X, y = load_samples()
-
-    # Create perceptron
-    nn = Perceptron(
-        input_size=2,
-        learning_rate=0.1,
-        max_epochs=1000
-    )
+    if logic_path:
+        X, y = load_logic(logic_path)
+        X, y = X.astype(int), y.astype(int)
+    else:
+        # Built-in training data: the AND logic gate
+        X = np.array([
+            [0, 0],
+            [0, 1],
+            [1, 0],
+            [1, 1]
+        ])
+        y = np.array([0, 0, 0, 1])
 
     # Train neural network
     nn.train(X, y)
@@ -254,6 +308,57 @@ def main():
         result = nn.predict(x)
 
         print(f"Input: {x.tolist()} -> Output: {result}")
+
+    run = results.run_name("perceptron", logic_path or "and")
+    print()
+    save_params(nn, run)
+    classify(nn, X, y.reshape(-1, 1), run)
+    return run
+
+
+def parse_arguments():
+    """
+    Read the command-line options.
+
+    Purpose: choose between training and loading.
+
+    Returns:
+        The parsed options.
+    """
+
+    parser = argparse.ArgumentParser(description="Train a perceptron.")
+    parser.add_argument("--logic", type=Path, help="truth table to learn")
+    add_model_options(parser)
+    args = parser.parse_args()
+    check_load_options(parser, args)
+    return args
+
+
+def main():
+    """
+    Train or load a perceptron, then classify new data if asked.
+
+    Purpose: program entry point.
+    """
+
+    args = parse_arguments()
+
+    # Create perceptron
+    nn = Perceptron(
+        input_size=2,
+        learning_rate=0.1,
+        max_epochs=1000
+    )
+
+    if args.load:
+        load_params(nn, args.load)
+        run = results.loaded_run_name(args.load)
+    else:
+        run = run_training(nn, args.logic)
+
+    if args.predict:
+        X, targets = load_new_samples(args.predict, 1)
+        classify(nn, X, targets, run, args.predict)
 
 
 if __name__ == "__main__":
