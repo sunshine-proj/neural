@@ -63,7 +63,7 @@ python xor_2_2_1.py --logic ../data/and.csv
 ```sh
 cd multilayer
 gcc -std=c99 -O2 -Wall -Wextra mlp.c ../common/timeseries.c ../common/logic.c \
-    ../common/results.c ../common/cli.c -o mlp -lm
+    ../common/results.c ../common/cli.c ../common/history.c -o mlp -lm
 ./mlp                                  # learn XOR
 ./mlp --data ../data/timeseries.csv    # classify a time series
 ./mlp --logic ../data/or.csv
@@ -83,6 +83,8 @@ Options (C and Python):
 | `--window N` | past changes per input, 1 to 64 | 10 |
 | `--epochs N` | training passes | 30 |
 | `--train-ratio X` | fraction used for training | 0.9 |
+| `--history FILE` | record training for the [viewer](#watching-a-network-learn) | none |
+| `--history-every N` | epochs between snapshots; needs `--history` | 100 (XOR), 1 |
 
 `--window`, `--epochs` and `--train-ratio` require `--data`. `--logic` and
 `--data` cannot be combined.
@@ -250,6 +252,34 @@ the units of the data file.
 Parameter files can be moved between the C and Python versions of the
 perceptron, 2-2-1, multilayer, deep and vanilla RNN networks. LSTM, GRU and
 CNN files cannot, and `simple_rnn_numpy.py` has no C version.
+
+## Watching a network learn
+
+Some programs can record their training and the viewer replays it. Only the
+multilayer perceptron supports this so far.
+
+```sh
+cd multilayer
+./mlp --activation tanh --history ../results/mlp_history.jsonl
+python mlp.py --activation tanh --history ../results/mlp_history.jsonl
+```
+
+Then open `viewer/index.html` in a browser, choose the history file or drop it
+on the page. No server, build or internet connection is needed;
+`viewer/samples/mlp_xor.jsonl` is an example.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--history FILE` | record training in this file | none |
+| `--history-every N` | epochs between snapshots | 100 for XOR, 1 with `--data` |
+
+`--history` cannot be combined with `--load`. The page shows the network with
+connection width and colour for each weight (solid blue is positive, dashed
+red negative), the loss and accuracy curves, and for logic gates the answer for
+each input. It has play, pause, step, a slider and a speed control; Space, the
+arrow keys, Home and End also work, and clicking a chart jumps to that epoch.
+
+`node --test viewer/tests/` runs the tests of the file reader.
 
 ## Time-series files
 

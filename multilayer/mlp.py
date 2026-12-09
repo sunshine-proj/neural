@@ -10,13 +10,15 @@ next value will rise. See common/timeseries.py for the file format.
 The learned parameters and predictions are saved in the results folder (see
 common/results.py). --predict runs the model on new data (a truth table or a
 time series, matching what it learned), and --load uses saved parameters
-instead of training.
+instead of training. With --history FILE, training is also recorded for the
+viewer (see common/history.py); --history-every N sets the interval in epochs.
 
 Run:
     python mlp.py
     python mlp.py --activation tanh --seed 7
     python mlp.py --logic ../data/or.csv
     python mlp.py --data ../data/timeseries.csv --window 10 --epochs 30
+    python mlp.py --activation tanh --history ../results/mlp_history.jsonl
     python mlp.py --load ../results/mlp_py_timeseries_params.txt \\
         --predict ../data/timeseries.csv
 """
@@ -31,10 +33,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    add_history_options,
     add_model_options,
+    check_history_options,
     check_load_options,
     positive_int,
 )
+from common.history import History  # noqa: E402
 from common.logic import (  # noqa: E402
     load_logic,
     load_new_samples,
@@ -51,6 +56,9 @@ MAX_WINDOW = 64
 DEFAULT_SERIES_EPOCHS = 30
 DEFAULT_TRAIN_RATIO = 0.9
 SERIES_BATCH_SIZE = 32
+DEFAULT_LOGIC_HISTORY_EVERY = 100
+DEFAULT_SERIES_HISTORY_EVERY = 1
+LOGIC_EPOCHS = 10000
 ACTIVATIONS = ["relu", "sigmoid", "tanh"]
 HIDDEN_SIZES = [4, 3]
 CLASS_NAMES = ("no rise", "rise")
@@ -279,8 +287,41 @@ class MLP:
     # Training
     # ------------------------------------------------
 
+    def record_history(self, history, epoch, epochs, X, y,
+                       list_outputs=False):
+        """
+        Write a snapshot of the network to the history file, if one is due.
+
+        Purpose: let the viewer replay training. The loss and accuracy are
+        measured on the training samples with the weights being saved.
+
+        Args:
+            history: History to write to; may be disabled
+            epoch: number of epochs trained so far
+            epochs: number of epochs the run will train
+            X: training inputs, shape (samples, features)
+            y: training targets, shape (samples, 1)
+            list_outputs: also save the output for every sample (used for
+                truth tables, which have few rows)
+        """
+
+        if not history.wanted(epoch, epochs):
+            return
+
+        prediction = self.forward(X)
+        record = {
+            "epoch": epoch,
+            "loss": self.loss(y, prediction),
+            "accuracy": np.mean((prediction >= 0.5) == (y >= 0.5)),
+            "weights": self.weights,
+            "biases": [b.ravel() for b in self.biases],
+        }
+        if list_outputs:
+            record["outputs"] = prediction.ravel()
+        history.write(record)
+
     def train(self, X, y, epochs=10000, batch_size=None,
-              report_every=1000):
+              report_every=1000, history=None, list_outputs=False):
         """
         Train the network and print progress.
 
@@ -292,7 +333,12 @@ class MLP:
             epochs: passes over the data
             batch_size: samples per update, or None for the full batch
             report_every: print the loss every this many epochs
+            history: History to record training in, or None
+            list_outputs: save every sample's output in the history
         """
+
+        history = history or History()
+        self.record_history(history, 0, epochs, X, y, list_outputs)
 
         for epoch in range(epochs):
 
@@ -322,6 +368,10 @@ class MLP:
                 self.backward(y[batch])
 
             error = total_error / len(X)
+
+            self.record_history(
+                history, epoch + 1, epochs, X, y, list_outputs
+            )
 
             if epoch % report_every == 0:
 
@@ -354,7 +404,7 @@ class MLP:
 # XOR EXAMPLE
 # ====================================================
 
-def run_logic(activation, logic_path):
+def run_logic(activation, logic_path, history_path, history_every):
     """
     Train on a truth table and print the predictions.
 
@@ -363,6 +413,8 @@ def run_logic(activation, logic_path):
     Args:
         activation: hidden-layer activation name
         logic_path: truth table file, or None
+        history_path: file to record training in, or None
+        history_every: epochs between snapshots, or None for the default
 
     Returns:
         (network, run name).
@@ -400,11 +452,20 @@ def run_logic(activation, logic_path):
     )
 
     # Train network
+    history = History(history_path, history_every)
+    history.write_header(
+        network="mlp", language="py", task="logic", activation=activation,
+        epochs=LOGIC_EPOCHS, layers=nn.layers, inputs=X,
+        targets=y.ravel(),
+    )
     nn.train(
         X,
         y,
-        epochs=10000
+        epochs=LOGIC_EPOCHS,
+        history=history,
+        list_outputs=True
     )
+    history.close()
 
     # Test predictions
     print("\nPredictions:")
@@ -463,13 +524,22 @@ def run_series(args):
         learning_rate=0.1,
         activation=args.activation
     )
+    history = History(
+        args.history, args.history_every or DEFAULT_SERIES_HISTORY_EVERY
+    )
+    history.write_header(
+        network="mlp", language="py", task="series",
+        activation=args.activation, epochs=args.epochs, layers=nn.layers,
+    )
     nn.train(
         inputs[:train_count],
         targets[:train_count],
         epochs=args.epochs,
         batch_size=SERIES_BATCH_SIZE,
-        report_every=5
+        report_every=5,
+        history=history
     )
+    history.close()
 
     actual = targets[train_count:] > 0.5
     predicted = nn.predict(inputs[train_count:]) >= 0.5
@@ -668,9 +738,11 @@ def parse_arguments():
     parser.add_argument("--window", type=positive_int)
     parser.add_argument("--epochs", type=positive_int)
     parser.add_argument("--train-ratio", type=float)
+    add_history_options(parser)
     add_model_options(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
+    check_history_options(parser, args)
 
     series_options = (args.window, args.epochs, args.train_ratio)
     if not args.data and any(value is not None for value in series_options):
@@ -705,7 +777,10 @@ def main():
     elif args.data:
         nn, run, scale = run_series(args)
     else:
-        nn, run = run_logic(args.activation, args.logic)
+        nn, run = run_logic(
+            args.activation, args.logic, args.history,
+            args.history_every or DEFAULT_LOGIC_HISTORY_EVERY
+        )
 
     if args.predict:
         run_prediction(nn, scale, args.predict, run)

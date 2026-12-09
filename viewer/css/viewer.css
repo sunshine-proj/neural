@@ -1,0 +1,214 @@
+/*
+ * Styles of the training viewer.
+ *
+ * Colours are roles (surface, ink, positive, negative, series) defined once
+ * for light and once for dark, so no rule below names a raw colour.
+ * Positive and negative weights use the blue-red diverging pair; negative
+ * lines are also dashed, so colour is never the only cue.
+ */
+
+:root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --ink: #191919;
+    --ink-secondary: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --positive: #257de0;
+    --negative: #ec4647;
+    --series: #6a4ce2;
+    --good: #006c10;
+    --bad: #b3261e;
+    --focus: #1757ac;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        color-scheme: dark;
+        --page: #0b0b0b;
+        --surface: #191919;
+        --ink: #efefef;
+        --ink-secondary: #9c9c9c;
+        --grid: #303030;
+        --axis: #474747;
+        --border: rgba(255, 255, 255, 0.10);
+        --positive: #338ced;
+        --negative: #eb6263;
+        --series: #9887ef;
+        --good: #53c556;
+        --bad: #ff8a80;
+        --focus: #84b9f3;
+    }
+}
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 20px;
+    padding: 14px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+}
+
+h1 { margin: 0; font-size: 18px; }
+h2 { margin: 16px 0 6px; font-size: 14px; font-weight: 600; }
+
+.file-name { flex: 1; margin: 0; color: var(--ink-secondary); }
+
+.button, button {
+    padding: 6px 14px;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--axis);
+    border-radius: 6px;
+    font: inherit;
+    cursor: pointer;
+}
+.button:hover, button:hover { background: var(--grid); }
+.button input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.button:focus-within, button:focus-visible, input:focus-visible,
+select:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+
+.error {
+    margin: 16px 20px 0;
+    padding: 10px 14px;
+    border: 1px solid var(--bad);
+    border-radius: 6px;
+    color: var(--bad);
+}
+
+main { padding: 20px; }
+
+.empty { max-width: 640px; margin: 40px auto; }
+.empty pre {
+    padding: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow-x: auto;
+}
+
+.layout {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 16px;
+    align-items: start;
+}
+.layout[hidden] { display: none; }
+
+.panel {
+    padding: 14px 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+.side { display: grid; gap: 16px; }
+.panel h2:first-child { margin-top: 0; }
+
+.network-wrap { position: relative; }
+#network { width: 100%; height: auto; }
+
+.edge { stroke-linecap: round; }
+.edge.positive { stroke: var(--positive); }
+.edge.negative { stroke: var(--negative); stroke-dasharray: 6 4; }
+.neuron { stroke: var(--ink-secondary); stroke-width: 1.5; fill: var(--surface); }
+.neuron.input { fill: var(--grid); }
+.neuron.positive { fill: var(--positive); }
+.neuron.negative { fill: var(--negative); }
+.layer-label { fill: var(--ink-secondary); font-size: 12px; }
+
+.legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+    color: var(--ink-secondary);
+    font-size: 13px;
+}
+.legend svg { vertical-align: middle; }
+
+.readout { display: flex; gap: 28px; margin: 0; }
+.readout div { margin: 0; }
+.readout dt { color: var(--ink-secondary); font-size: 13px; }
+.readout dd { margin: 0; font-size: 22px; font-variant-numeric: tabular-nums; }
+
+.inline { margin-left: 10px; font-weight: 400; color: var(--ink-secondary); }
+
+.chart-box { position: relative; }
+.chart { width: 100%; height: auto; cursor: crosshair; touch-action: none; }
+.chart .grid { stroke: var(--grid); }
+.chart .axis { stroke: var(--axis); }
+.chart .tick { fill: var(--ink-secondary); font-size: 11px; }
+.chart .series { fill: none; stroke: var(--series); stroke-width: 2;
+                 stroke-linejoin: round; }
+.chart .crosshair { stroke: var(--axis); stroke-dasharray: 3 3; }
+.chart .marker { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
+
+.tooltip {
+    position: absolute;
+    top: 0;
+    z-index: 2;
+    padding: 3px 8px;
+    background: var(--ink);
+    color: var(--surface);
+    border-radius: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translateX(-50%);
+}
+#network-tip { transform: none; }
+
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 4px 8px; text-align: left; border-bottom: 1px solid var(--grid); }
+th { color: var(--ink-secondary); font-weight: 600; font-size: 13px; }
+details { margin-top: 12px; }
+summary { cursor: pointer; color: var(--ink-secondary); }
+details table { max-height: 240px; display: block; overflow-y: auto; }
+.note { color: var(--ink-secondary); font-size: 13px; }
+
+.output-cell { display: flex; align-items: center; gap: 8px; }
+.track { flex: none; width: 90px; height: 8px; background: var(--grid);
+         border-radius: 4px; }
+.bar { display: block; height: 100%; background: var(--series);
+       border-radius: 4px; }
+.right { color: var(--good); }
+.wrong { color: var(--bad); }
+
+.controls {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    position: sticky;
+    bottom: 12px;
+}
+.controls input[type="range"] { flex: 1; min-width: 160px; }
+.epoch { min-width: 150px; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (forced-colors: active) {
+    .edge.positive { stroke: Highlight; }
+    .edge.negative { stroke: CanvasText; }
+}

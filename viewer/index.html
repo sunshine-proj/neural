@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neural network training viewer</title>
+<link rel="stylesheet" href="css/viewer.css">
+</head>
+<body>
+<header>
+    <h1>Training viewer</h1>
+    <p id="file-name" class="file-name">No file loaded</p>
+    <label class="button">
+        Open history file
+        <input id="file-input" type="file" accept=".jsonl,.json,.txt">
+    </label>
+</header>
+
+<p id="error" class="error" role="alert" hidden></p>
+
+<main>
+    <section id="empty" class="empty">
+        <h2>Replay how a network learned</h2>
+        <p>Open a history file, or drop it anywhere on this page. Programs
+        write one when run with <code>--history</code>:</p>
+        <pre>cd multilayer
+./mlp --activation tanh --history ../results/mlp_history.jsonl</pre>
+        <p>A ready-made example is <code>samples/mlp_xor.jsonl</code>.</p>
+    </section>
+
+    <div id="viewer" class="layout" hidden>
+        <section class="panel network-panel" aria-label="Network">
+            <div class="network-wrap">
+                <svg id="network" role="img"
+                     aria-label="The network: neurons in columns, joined by
+                     lines whose width shows the weights"></svg>
+                <div id="network-tip" class="tooltip" hidden></div>
+            </div>
+            <ul class="legend">
+                <li><svg width="30" height="10" aria-hidden="true">
+                    <line x1="0" y1="5" x2="30" y2="5" class="edge positive"
+                          stroke-width="3"/></svg> positive weight</li>
+                <li><svg width="30" height="10" aria-hidden="true">
+                    <line x1="0" y1="5" x2="30" y2="5" class="edge negative"
+                          stroke-width="3"/></svg> negative weight (dashed)</li>
+                <li>Line width: weight size. Circle shade: bias size.</li>
+            </ul>
+        </section>
+
+        <div class="side">
+            <section class="panel" aria-label="Training progress">
+                <dl class="readout">
+                    <div><dt>Loss</dt><dd id="loss">&mdash;</dd></div>
+                    <div><dt>Training accuracy</dt>
+                         <dd id="accuracy">&mdash;</dd></div>
+                </dl>
+                <h2>Loss
+                    <label class="inline"><input id="log-scale"
+                        type="checkbox"> log scale</label></h2>
+                <div id="loss-chart" class="chart-box"></div>
+                <h2>Training accuracy</h2>
+                <div id="accuracy-chart" class="chart-box"></div>
+                <details>
+                    <summary>Show data as a table</summary>
+                    <table id="data-table">
+                        <thead><tr><th>Epoch</th><th>Loss</th>
+                            <th>Accuracy</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                    <p id="data-note" class="note"></p>
+                </details>
+            </section>
+
+            <section id="outputs-panel" class="panel" aria-label="Outputs"
+                     hidden>
+                <h2>What the network answers now</h2>
+                <table id="outputs" class="outputs"></table>
+            </section>
+        </div>
+
+        <section class="controls panel" aria-label="Playback">
+            <button id="back" type="button" aria-label="Previous snapshot">
+                &#9664;</button>
+            <button id="play" type="button">Play</button>
+            <button id="forward" type="button" aria-label="Next snapshot">
+                &#9654;</button>
+            <input id="slider" type="range" min="0" max="0" value="0"
+                   aria-label="Snapshot">
+            <span id="epoch" class="epoch">Epoch 0</span>
+            <label class="inline">Speed
+                <select id="speed">
+                    <option value="0.5">0.5&times;</option>
+                    <option value="1" selected>1&times;</option>
+                    <option value="2">2&times;</option>
+                    <option value="5">5&times;</option>
+                </select></label>
+        </section>
+    </div>
+</main>
+
+<script src="js/svg.js"></script>
+<script src="js/history_file.js"></script>
+<script src="js/network_view.js"></script>
+<script src="js/line_chart.js"></script>
+<script src="js/outputs_table.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

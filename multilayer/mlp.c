@@ -13,6 +13,9 @@
  * series (N = --window) it predicts whether the next value will rise. See
  * ../common/timeseries.h for the file format.
  *
+ * With --history FILE, training is also recorded for the viewer in ../viewer
+ * (see ../common/history.h). --history-every N sets the interval in epochs.
+ *
  * The learned parameters and predictions are saved in ../results (see
  * ../common/results.h). --predict runs the model on new data (a truth table
  * or a time series, matching what it learned), and --load uses saved
@@ -20,7 +23,8 @@
  *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra mlp.c ../common/timeseries.c \
- *         ../common/logic.c ../common/results.c ../common/cli.c -o mlp -lm
+ *         ../common/logic.c ../common/results.c ../common/cli.c \
+ *         ../common/history.c -o mlp -lm
  *
  * Run:
  *     ./mlp
@@ -28,6 +32,7 @@
  *     ./mlp --seed 7                   (different initial weights)
  *     ./mlp --logic ../data/or.csv
  *     ./mlp --data ../data/timeseries.csv --window 10 --epochs 30
+ *     ./mlp --activation tanh --history ../results/mlp_history.jsonl
  *     ./mlp --load ../results/mlp_c_timeseries_params.txt \
  *         --predict ../data/timeseries.csv
  */
@@ -38,6 +43,7 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/history.h"
 #include "../common/logic.h"
 #include "../common/results.h"
 #include "../common/timeseries.h"
@@ -53,6 +59,10 @@
 #define DEFAULT_SERIES_EPOCHS 30
 #define DEFAULT_TRAIN_RATIO 0.9
 #define SERIES_BATCH_SIZE 32
+
+/* Epochs between history snapshots when --history-every is not given. */
+#define DEFAULT_LOGIC_HISTORY_EVERY 100
+#define DEFAULT_SERIES_HISTORY_EVERY 1
 
 typedef enum { RELU, SIGMOID, TANH } Activation;
 
@@ -84,6 +94,14 @@ typedef struct {
     double weights[LAYERS][MAX_WIDTH][MAX_WIDTH];
     double biases[LAYERS][MAX_WIDTH];
 } Gradients;
+
+/* Training samples with one expected output each. */
+typedef struct {
+    const double *inputs;   /* sample s starts at inputs + s * stride */
+    int stride;             /* distance between consecutive samples */
+    const double *targets;  /* 0 or 1 per sample */
+    int count;              /* number of samples */
+} Dataset;
 
 /*
  * Logistic sigmoid, clipped to avoid overflow.
@@ -331,16 +349,118 @@ static double train_batch(MLP *net, const double *inputs, int stride,
 }
 
 /*
+ * Write the first line of a history file.
+ *
+ * Purpose: tell the viewer what network it is going to replay.
+ *
+ * Parameters:
+ *   history - open history
+ *   net     - freshly initialized network
+ *   epochs  - number of epochs that will be trained
+ *   table   - truth table being learned, or NULL for a time series
+ */
+static void write_history_header(const History *history, const MLP *net,
+                                 int epochs, const LogicTable *table)
+{
+    FILE *file = history->file;
+
+    if (!file)
+        return;
+    fprintf(file, "{\"format\":\"%s\",\"version\":%d,\"network\":\"mlp\","
+            "\"language\":\"c\",\"task\":\"%s\",\"activation\":\"%s\","
+            "\"epochs\":%d,\"layers\":[",
+            HISTORY_FORMAT, HISTORY_VERSION, table ? "logic" : "series",
+            activation_names[net->activation], epochs);
+    for (int l = 0; l <= LAYERS; l++)
+        fprintf(file, l ? ",%d" : "%d", net->sizes[l]);
+    fputc(']', file);
+
+    if (table) {
+        fputs(",\"inputs\":", file);
+        history_write_matrix(file, &table->inputs[0][0], table->count,
+                             LOGIC_INPUTS, LOGIC_INPUTS);
+        fputs(",\"targets\":", file);
+        history_write_numbers(file, table->targets, table->count);
+    }
+    fputs("}\n", file);
+}
+
+/*
+ * Write a snapshot of the network to the history file, if one is due.
+ *
+ * Purpose: let the viewer replay training. The loss and accuracy are
+ * measured on the training samples with the weights being saved.
+ *
+ * Parameters:
+ *   history      - history to write to, possibly disabled
+ *   net          - network to record
+ *   epoch        - number of epochs trained so far
+ *   epochs       - number of epochs the run will train
+ *   data         - training samples
+ *   list_outputs - number of leading samples whose outputs are also saved
+ *                  (the truth table rows), at most LOGIC_MAX_ROWS
+ */
+static void record_history(const History *history, const MLP *net,
+                           int epoch, int epochs, const Dataset *data,
+                           int list_outputs)
+{
+    FILE *file = history->file;
+    double outputs[LOGIC_MAX_ROWS];
+    double squared_error = 0.0;
+    int correct = 0;
+    Pass pass;
+
+    if (!history_wanted(history, epoch, epochs))
+        return;
+
+    for (int s = 0; s < data->count; s++) {
+        double output = forward(net, data->inputs + s * data->stride, &pass);
+        double error = data->targets[s] - output;
+
+        squared_error += error * error;
+        correct += (output >= 0.5) == (data->targets[s] >= 0.5);
+        if (s < list_outputs)
+            outputs[s] = output;
+    }
+
+    fprintf(file, "{\"epoch\":%d,\"loss\":", epoch);
+    history_write_number(file, squared_error / data->count);
+    fprintf(file, ",\"accuracy\":%.6f,\"weights\":[",
+            (double)correct / data->count);
+    for (int l = 0; l < LAYERS; l++) {
+        if (l > 0)
+            fputc(',', file);
+        history_write_matrix(file, &net->weights[l][0][0], net->sizes[l],
+                             net->sizes[l + 1], MAX_WIDTH);
+    }
+    fputs("],\"biases\":[", file);
+    for (int l = 0; l < LAYERS; l++) {
+        if (l > 0)
+            fputc(',', file);
+        history_write_numbers(file, net->biases[l], net->sizes[l + 1]);
+    }
+    fputc(']', file);
+    if (list_outputs > 0) {
+        fputs(",\"outputs\":", file);
+        history_write_numbers(file, outputs, list_outputs);
+    }
+    fputs("}\n", file);
+}
+
+/*
  * Train on a truth table and print the predictions.
  *
  * Purpose: the mode used without --data.
  *
  * Parameters:
- *   net   - network initialized with LOGIC_INPUTS inputs
- *   table - truth table to learn
+ *   net     - network initialized with LOGIC_INPUTS inputs
+ *   table   - truth table to learn
+ *   history - where to record training, possibly disabled
  */
-static void run_logic(MLP *net, const LogicTable *table)
+static void run_logic(MLP *net, const LogicTable *table, History *history)
 {
+    Dataset data = {&table->inputs[0][0], LOGIC_INPUTS, table->targets,
+                    table->count};
     int indices[LOGIC_MAX_ROWS];
     double predictions[LOGIC_MAX_ROWS];
     Pass pass;
@@ -348,10 +468,16 @@ static void run_logic(MLP *net, const LogicTable *table)
     for (int s = 0; s < table->count; s++)
         indices[s] = s;
 
+    write_history_header(history, net, LOGIC_EPOCHS, table);
+    record_history(history, net, 0, LOGIC_EPOCHS, &data, table->count);
+
     for (int epoch = 0; epoch < LOGIC_EPOCHS; epoch++) {
         double squared_error = train_batch(net, &table->inputs[0][0],
                                            LOGIC_INPUTS, table->targets,
                                            indices, table->count);
+
+        record_history(history, net, epoch + 1, LOGIC_EPOCHS, &data,
+                       table->count);
 
         if (epoch % 1000 == 0)
             printf("Epoch: %5d | Loss: %.6f\n",
@@ -434,10 +560,12 @@ static void report_accuracy(const MLP *net, const ChangeSet *set,
  *
  * Parameters:
  *   net    - network initialized with set->window inputs
- *   set    - samples from the data file
- *   epochs - passes over the training samples
+ *   set     - samples from the data file
+ *   epochs  - passes over the training samples
+ *   history - where to record training, possibly disabled
  */
-static void run_series(MLP *net, const ChangeSet *set, int epochs)
+static void run_series(MLP *net, const ChangeSet *set, int epochs,
+                       History *history)
 {
     double *targets = malloc((size_t)set->sample_count * sizeof(double));
     int *order = malloc((size_t)set->train_count * sizeof(int));
@@ -451,6 +579,11 @@ static void run_series(MLP *net, const ChangeSet *set, int epochs)
     for (int s = 0; s < set->train_count; s++)
         order[s] = s;
 
+    Dataset data = {set->changes, 1, targets, set->train_count};
+
+    write_history_header(history, net, epochs, NULL);
+    record_history(history, net, 0, epochs, &data, 0);
+
     for (int epoch = 0; epoch < epochs; epoch++) {
         double squared_error = 0.0;
 
@@ -463,6 +596,8 @@ static void run_series(MLP *net, const ChangeSet *set, int epochs)
             squared_error += train_batch(net, set->changes, 1, targets,
                                          order + first, count);
         }
+
+        record_history(history, net, epoch + 1, epochs, &data, 0);
 
         if (epoch % 5 == 0)
             printf("Epoch: %5d | Loss: %.6f\n",
@@ -688,14 +823,18 @@ static void save_series_predictions(const MLP *net, const ChangeSet *set,
  *   window      - time series: changes per input
  *   epochs      - time series: passes over the data
  *   train_ratio - time series: fraction used for training
+ *   history_path  - file to record training in, or NULL for none
+ *   history_every - epochs between snapshots, or 0 for the default
  *   run         - receives the name of the run, RESULTS_PATH_SIZE bytes
  */
 static void run_training(MLP *net, Task *task, Activation activation,
                          const char *logic_path, const char *data_path,
                          int window, int epochs, double train_ratio,
+                         const char *history_path, int history_every,
                          char *run)
 {
     char path[RESULTS_PATH_SIZE];
+    History history = {0};
 
     task->series = data_path != NULL;
     task->scale = 1.0;
@@ -711,7 +850,12 @@ static void run_training(MLP *net, Task *task, Activation activation,
             logic_load(&table, logic_path);
 
         mlp_init(net, LOGIC_INPUTS, activation);
-        run_logic(net, &table);
+        if (history_path)
+            history_open(&history, history_path,
+                         history_every ? history_every
+                                       : DEFAULT_LOGIC_HISTORY_EVERY);
+        run_logic(net, &table, &history);
+        history_close(&history);
 
         LogicSamples samples = {table.count, 1, &table.inputs[0][0],
                                 table.targets};
@@ -728,7 +872,12 @@ static void run_training(MLP *net, Task *task, Activation activation,
            set.train_count, set.sample_count - set.train_count);
 
     mlp_init(net, window, activation);
-    run_series(net, &set, epochs);
+    if (history_path)
+        history_open(&history, history_path,
+                     history_every ? history_every
+                                   : DEFAULT_SERIES_HISTORY_EVERY);
+    run_series(net, &set, epochs, &history);
+    history_close(&history);
 
     task->scale = set.scale;
     results_run_name(run, "mlp", data_path);
@@ -795,6 +944,8 @@ int main(int argc, char **argv)
     int window = DEFAULT_WINDOW, epochs = DEFAULT_SERIES_EPOCHS;
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int series_option = 0;
+    const char *history_path = NULL;
+    int history_every = 0;
 
     for (int a = 1; a < argc; a += 2) {
         const char *name = argv[a];
@@ -818,6 +969,10 @@ int main(int argc, char **argv)
             logic_path = value;
         } else if (value && strcmp(name, "--data") == 0) {
             data_path = value;
+        } else if (value && strcmp(name, "--history") == 0) {
+            history_path = value;
+        } else if (value && strcmp(name, "--history-every") == 0) {
+            history_every = (int)cli_number(name, value, 1, 1000000);
         } else if (value && strcmp(name, "--window") == 0) {
             window = (int)cli_number(name, value, 1, MAX_WINDOW);
             series_option = 1;
@@ -833,6 +988,7 @@ int main(int argc, char **argv)
                     "          [--logic FILE.csv]\n"
                     "          [--data FILE.csv [--window N] [--epochs N]\n"
                     "           [--train-ratio X]]\n"
+                    "          [--history FILE.jsonl [--history-every N]]\n"
                     "          [--predict FILE.csv]\n"
                     "       %s --load PARAMS --predict FILE.csv\n",
                     argv[0], argv[0]);
@@ -842,6 +998,11 @@ int main(int argc, char **argv)
 
     if (series_option && !data_path) {
         fprintf(stderr, "--window, --epochs and --train-ratio need --data\n");
+        return EXIT_FAILURE;
+    }
+
+    if (history_every && !history_path) {
+        fprintf(stderr, "--history-every needs --history\n");
         return EXIT_FAILURE;
     }
 
@@ -865,7 +1026,8 @@ int main(int argc, char **argv)
         results_loaded_run_name(run, load_path);
     } else {
         run_training(&net, &task, activation, logic_path, data_path,
-                     window, epochs, train_ratio, run);
+                     window, epochs, train_ratio, history_path,
+                     history_every, run);
     }
 
     if (predict_path)

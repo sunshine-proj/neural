@@ -14,6 +14,7 @@ When readability and cleverness or speed conflict, choose readability.
 | `common/` | Code shared by several networks, such as time-series loading |
 | `results/` | Parameters and predictions written by the programs, not committed |
 | `data/` | Data files shared by all networks |
+| `viewer/` | Web page that replays training history files (see below) |
 
 ## Function comment blocks
 
@@ -93,3 +94,82 @@ the same behaviour. Change both, or say clearly why only one changed.
 - Run every program you touched, both with its defaults and with `--data`.
 - After changing gradient code, run `--grad-check` where it exists.
 - Do not commit build outputs, model files or `__pycache__`.
+
+## Training history and the viewer
+
+Product requirements: [PRD.md](PRD.md).
+
+A network can record its training with `--history FILE` (and
+`--history-every N`, the interval in epochs) and the page in `viewer/` replays
+the file. Only the multilayer perceptron does this so far; PRD.md lists what
+comes next. When you add history to another network, follow this section so
+the viewer keeps working.
+
+### History file format (version 1)
+
+JSON Lines: one JSON object per line, UTF-8. C and Python write the same
+fields, and the viewer must accept the output of both.
+
+Header, the first line:
+
+| Field | Meaning |
+| --- | --- |
+| `format` | always `"neural-history"` |
+| `version` | `1`; raise it for any change that breaks old readers |
+| `network`, `language` | for example `"mlp"`, `"c"` or `"py"` |
+| `task` | `"logic"` or `"series"` |
+| `activation` | hidden-layer activation name |
+| `epochs` | number of epochs the run trains |
+| `layers` | neurons per layer, input first |
+| `inputs`, `targets` | logic only: the truth-table rows and expected outputs |
+
+Snapshot, every following line:
+
+| Field | Meaning |
+| --- | --- |
+| `epoch` | epochs trained so far; `0` is the state before training |
+| `loss`, `accuracy` | measured on the training data with these weights; `null` if not finite |
+| `weights` | per layer, `weights[l][i][j]` joins neuron `i` of layer `l` to neuron `j` of layer `l + 1` |
+| `biases` | per layer, `biases[l][j]` |
+| `outputs` | logic only: the network output for each row of `inputs` |
+
+Rules for writers:
+
+- Write epoch 0, every `--history-every` epochs, and the last epoch.
+- Never write `NaN` or `Infinity`; they are not JSON. Use `null`.
+- Put the shared code in `common/history.c` and `common/history.py`. A network
+  supplies only its own header and snapshot fields.
+- `--history` is a training option. It cannot be combined with `--load`, and
+  `--history-every` needs `--history`.
+- Open the history file only after the data has loaded, so a bad input file
+  does not leave an empty history behind.
+- Keep the file small enough to open in a browser: a few megabytes at most.
+  Choose the default interval accordingly.
+
+### Viewer rules
+
+- Plain HTML, CSS and JavaScript. No build step, no package manager, no
+  libraries, no network access. It must work by opening `viewer/index.html`
+  from disk, so use classic `<script>` files, not ES modules.
+- One responsibility per file in `viewer/js/`. Reading and checking the file
+  lives in `history_file.js` and has no DOM code, so it can be tested.
+- Validate every history file and report what is wrong and on which line.
+  A bad file must never leave a blank page.
+- Every JavaScript function has a comment block like the C ones: brief
+  description, purpose, parameters, return value.
+- Colours come from the CSS variables at the top of `viewer/css/viewer.css`,
+  defined for light and dark. Never use colour as the only cue: negative
+  weights are dashed as well as red.
+- Every chart has a text table of the same data.
+- Keep the page usable with the keyboard.
+
+### Verifying viewer changes
+
+- Run `node --test viewer/tests/` after changing `history_file.js`, and add a
+  test for every new check.
+- After changing a writer, run the program with `--history`, in both languages,
+  and open the file in the viewer: the network, both charts and (for logic) the
+  table must show, with no error message.
+- Regenerate `viewer/samples/mlp_xor.jsonl` only when the format changes:
+  `./mlp --activation tanh --seed 3 --history ../viewer/samples/mlp_xor.jsonl
+  --history-every 200` from `multilayer/`.

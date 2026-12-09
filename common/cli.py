@@ -48,6 +48,40 @@ def add_model_options(parser):
     )
 
 
+def add_history_options(parser):
+    """
+    Add the --history and --history-every options.
+
+    Purpose: every network that can be replayed in the viewer offers them in
+    the same way.
+
+    Args:
+        parser: argparse parser of the program.
+    """
+    parser.add_argument(
+        "--history", type=Path,
+        help="file to record training in, for the viewer"
+    )
+    parser.add_argument(
+        "--history-every", type=positive_int,
+        help="epochs between recorded snapshots (default depends on the task)"
+    )
+
+
+def check_history_options(parser, args):
+    """
+    Reject --history-every without --history.
+
+    Purpose: an interval with nothing to record would be silently ignored.
+
+    Args:
+        parser: argparse parser of the program.
+        args: its parsed options.
+    """
+    if args.history_every and not args.history:
+        parser.error("--history-every needs --history")
+
+
 def check_load_options(parser, args, aliases=()):
     """
     Reject options that make no sense with --load.
