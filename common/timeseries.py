@@ -130,9 +130,11 @@ def save_series_predictions(path, series, first, predictions, mean, std):
     """
     Save next-value predictions as CSV, in the units of the data.
 
-    Purpose: used for the test part and for --predict data. Predictions that
-    reach past the end of the series are forecasts; when there is one, the
-    error and the forecast are also printed.
+    Purpose: used for the test part and for --predict data. Each row holds a
+    value, the real value that followed it and the predicted one; its index is
+    the position of the first of them. Predictions that reach past the end of
+    the series are forecasts, with no real value; when there is one, the error
+    and the forecast are also printed.
 
     Args:
         path: CSV file to write.
@@ -145,11 +147,19 @@ def save_series_predictions(path, series, first, predictions, mean, std):
     actual = series[first:] * std + mean
     predictions = np.asarray(predictions) * std + mean
 
+    # Each row describes the value just before the predicted one.
+    values = series[first - 1:first - 1 + len(predictions)] * std + mean
+
     rows = []
     for i, predicted in enumerate(predictions):
         known = f"{actual[i]:.8f}" if i < len(actual) else ""
-        rows.append([first + i, known, f"{predicted:.8f}"])
-    save_csv(path, ["index", "actual", "prediction"], rows)
+        rows.append([first + i - 1, f"{values[i]:.8f}", known,
+                     f"{predicted:.8f}"])
+    save_csv(
+        path,
+        ["index", "value", "real_next_value", "predicted_next_value"],
+        rows,
+    )
 
     if len(actual) < len(predictions):
         if len(actual):

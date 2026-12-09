@@ -258,7 +258,8 @@ static void write_names(FILE *file, const char *name, int outputs)
 /*
  * Save the results of a logic model as CSV.
  *
- * Purpose: keep inputs, raw outputs, classes and any targets together.
+ * Purpose: keep inputs, real classes (if known), predicted classes and raw
+ * outputs together.
  *
  * Parameters:
  *   path    - file to write
@@ -273,22 +274,22 @@ void logic_save_predictions(const char *path, const LogicSamples *samples,
     int outputs = samples->outputs;
 
     fprintf(file, "x1,x2");
-    write_names(file, "output", outputs);
-    write_names(file, "class", outputs);
     if (samples->targets)
-        write_names(file, "target", outputs);
+        write_names(file, "real_class", outputs);
+    write_names(file, "predicted_class", outputs);
+    write_names(file, "output", outputs);
     fprintf(file, "\n");
 
     for (int s = 0; s < samples->count; s++) {
         const double *x = samples->inputs + s * LOGIC_INPUTS;
 
         fprintf(file, "%g,%g", x[0], x[1]);
-        for (int j = 0; j < outputs; j++)
-            fprintf(file, ",%.6f", values[s * outputs + j]);
-        for (int j = 0; j < outputs; j++)
-            fprintf(file, ",%d", classes[s * outputs + j]);
         for (int j = 0; samples->targets && j < outputs; j++)
             fprintf(file, ",%.0f", samples->targets[s * outputs + j]);
+        for (int j = 0; j < outputs; j++)
+            fprintf(file, ",%d", classes[s * outputs + j]);
+        for (int j = 0; j < outputs; j++)
+            fprintf(file, ",%.6f", values[s * outputs + j]);
         fprintf(file, "\n");
     }
     results_close(file, path);

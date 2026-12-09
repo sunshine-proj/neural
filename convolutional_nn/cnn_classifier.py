@@ -377,14 +377,14 @@ def predict(input_path: Path, model_path: Path, csv_path: Path):
             labelled += 1
             correct += predicted == actual
         rows.append(
-            [path, predicted, actual]
+            [path, actual, predicted]
             + [f"{p:.6f}" for p in probabilities]
         )
 
     if not input_path.is_dir():
         print_ranking(class_names, probabilities)
     results.save_csv(
-        csv_path, ["image", "predicted", "actual", *class_names], rows
+        csv_path, ["image", "real_class", "predicted_class", *class_names], rows
     )
     if labelled:
         print(f"Accuracy on {labelled} images: {correct / labelled:.1%}")

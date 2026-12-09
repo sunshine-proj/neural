@@ -229,15 +229,17 @@ double *timeseries_load_new(const char *path, int window,
 /*
  * Save next-value predictions as CSV, in the units of the data.
  *
- * Purpose: used for the test part and for --predict data. Predictions that
- * reach past the end of the series are forecasts; when there is one, the
- * error and the forecast are also printed.
+ * Purpose: used for the test part and for --predict data. Each row holds a
+ * value, the real value that followed it and the predicted one; its index is
+ * the position of the first of them. Predictions that reach past the end of
+ * the series are forecasts, with no real value; when there is one, the error
+ * and the forecast are also printed.
  *
  * Parameters:
  *   path             - CSV file to write
  *   series           - normalized series
  *   count            - length of the series
- *   first            - position of the first predicted value
+ *   first            - position of the first predicted value, at least 1
  *   predictions      - normalized predictions of positions first, first + 1...
  *   prediction_count - number of predictions
  *   scaler           - restores the original scale
@@ -251,12 +253,14 @@ void timeseries_save_predictions(const char *path, const double *series,
     double squared_error = 0.0;
     int known = 0;
 
-    fprintf(file, "index,actual,prediction\n");
+    fprintf(file, "index,value,real_next_value,predicted_next_value\n");
     for (int i = 0; i < prediction_count; i++) {
         int index = first + i;
         double predicted = scaler_restore(scaler, predictions[i]);
 
-        fprintf(file, "%d,", index);
+        /* The row describes the value just before the predicted one. */
+        fprintf(file, "%d,%.8f,", index - 1,
+                scaler_restore(scaler, series[index - 1]));
         if (index < count) {
             double actual = scaler_restore(scaler, series[index]);
 

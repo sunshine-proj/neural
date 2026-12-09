@@ -648,20 +648,19 @@ static void save_series_predictions(const MLP *net, const ChangeSet *set,
     int correct = 0;
     Pass pass;
 
-    fprintf(file, "index,probability,predicted,actual\n");
+    fprintf(file, "index,real_class,predicted_class,probability\n");
     for (int s = first; s < set->sample_count; s++) {
         double probability = forward(net, set->changes + s, &pass);
         int predicted = probability >= 0.5;
 
-        fprintf(file, "%d,%.6f,%s,", s + set->window + 1, probability,
-                names[predicted]);
+        fprintf(file, "%d,", s + set->window + 1);
         if (s < labelled) {
             int actual = set->changes[s + set->window] > 0.0;
 
             fprintf(file, "%s", names[actual]);
             correct += predicted == actual;
         }
-        fprintf(file, "\n");
+        fprintf(file, ",%s,%.6f\n", names[predicted], probability);
     }
     results_close(file, path);
 

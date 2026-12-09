@@ -374,7 +374,7 @@ static int evaluate(RNN *rnn, const double *series, int split, int count,
             perror(csv_path);
             return 0;
         }
-        fprintf(csv, "step,actual,prediction\n");
+        fprintf(csv, "index,value,real_next_value,predicted_next_value\n");
     }
 
     for (int target = split; target < count; target++) {
@@ -385,7 +385,9 @@ static int evaluate(RNN *rnn, const double *series, int split, int count,
 
         total += (predicted - actual) * (predicted - actual);
         if (csv)
-            fprintf(csv, "%d,%.8f,%.8f\n", target - split, actual, predicted);
+            fprintf(csv, "%d,%.8f,%.8f,%.8f\n", target - 1,
+                    scaler_restore(scaler, series[target - 1]), actual,
+                    predicted);
     }
 
     printf("\nTest one-step-ahead MSE (original scale): %.6f\n",

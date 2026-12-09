@@ -601,12 +601,13 @@ def save_series_predictions(nn, inputs, next_changes, first, path):
     for i, probability in enumerate(probabilities):
         rows.append([
             first + i + window + 1,
-            f"{probability:.6f}",
-            CLASS_NAMES[predicted[i]],
             CLASS_NAMES[actual[i]] if i < len(actual) else "",
+            CLASS_NAMES[predicted[i]],
+            f"{probability:.6f}",
         ])
     results.save_csv(
-        path, ["index", "probability", "predicted", "actual"], rows
+        path, ["index", "real_class", "predicted_class", "probability"],
+        rows
     )
 
     # A last sample without a label is the forecast beyond the data.

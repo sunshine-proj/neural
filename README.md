@@ -22,8 +22,8 @@ library (the CNN also uses POSIX directory functions).
 virtual environment keeps them separate from the system:
 
 ```sh
-python3 -m venv ~/.venvs/neural
-source ~/.venvs/neural/bin/activate
+python3 -m venv .venv                 # in the project root
+source .venv/bin/activate
 pip install numpy matplotlib          # all networks except LSTM/GRU and CNN
 pip install torch torchvision pillow  # LSTM/GRU and CNN
 ```
@@ -229,9 +229,23 @@ The file given to `--predict` must match what the model learned:
   network's default XOR and AND model has two outputs, so it takes `x1,x2` or
   `x1,x2,xor,and`.
 - **Time-series models** read a time-series file and prepare it with the
-  scaling learned in training. The CSV has one row per predicted position,
-  `index` counting the values of the file from 0. Its last row is the forecast
-  of the value after the end of the file.
+  scaling learned in training.
+
+### Columns of the prediction files
+
+| Models | Columns |
+| --- | --- |
+| Logic gates | `x1,x2,real_class,predicted_class,output` (no `real_class` if the data has no targets; one column per output for the deep network) |
+| Next-value predictors (RNN, LSTM, GRU) | `index,value,real_next_value,predicted_next_value` |
+| Time-series classifiers (multilayer, deep) | `index,real_class,predicted_class,` then the probability of each output |
+| CNN | `image,real_class,predicted_class,` then the probability of each class |
+
+For predictors, `index` counts the values of the file from 0 and is the
+position of `value`; the real next value is the one after it. The last row is
+the forecast of the value after the end of the file, so its real value is
+empty. For classifiers, `index` is the position of the value whose change is
+classified, and in the last row `real_class` is empty for the same reason. Values are in
+the units of the data file.
 
 Parameter files can be moved between the C and Python versions of the
 perceptron, 2-2-1, multilayer, deep and vanilla RNN networks. LSTM, GRU and

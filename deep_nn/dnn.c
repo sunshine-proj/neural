@@ -810,14 +810,12 @@ static void save_series_predictions(const Network *net, const ChangeSet *set,
     int correct = 0;
     Pass pass;
 
-    fprintf(file, "index,p_rise,p_fall,predicted,actual\n");
+    fprintf(file, "index,real_class,predicted_class,p_rise,p_fall\n");
     for (int s = first; s < set->sample_count; s++) {
         forward(net, set->changes + s, &pass);
         int predicted = to_class(pass.a[LAYERS]);
 
-        fprintf(file, "%d,%.6f,%.6f,%s,", s + set->window + 1,
-                pass.a[LAYERS][RISE], pass.a[LAYERS][FALL],
-                class_names[predicted]);
+        fprintf(file, "%d,", s + set->window + 1);
         if (s < labelled) {
             int actual = actual_class(set->changes[s + set->window],
                                       threshold);
@@ -825,7 +823,8 @@ static void save_series_predictions(const Network *net, const ChangeSet *set,
             fprintf(file, "%s", class_names[actual]);
             correct += predicted == actual;
         }
-        fprintf(file, "\n");
+        fprintf(file, ",%s,%.6f,%.6f\n", class_names[predicted],
+                pass.a[LAYERS][RISE], pass.a[LAYERS][FALL]);
     }
     results_close(file, path);
 

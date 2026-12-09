@@ -115,7 +115,8 @@ def save_predictions(path, inputs, values, classes, targets):
     """
     Save the results of a logic model as CSV.
 
-    Purpose: keep inputs, raw outputs, classes and any targets together.
+    Purpose: keep inputs, real classes (if known), predicted classes and raw
+    outputs together.
 
     Args:
         path: file to write.
@@ -126,16 +127,17 @@ def save_predictions(path, inputs, values, classes, targets):
     """
     outputs = values.shape[1]
     suffixes = [""] if outputs == 1 else range(1, outputs + 1)
-    kinds = ["output", "class"] + ([] if targets is None else ["target"])
+    kinds = ([] if targets is None else ["real_class"])
+    kinds += ["predicted_class", "output"]
     header = ["x1", "x2"] + [f"{kind}{s}" for kind in kinds for s in suffixes]
 
     rows = []
     for i, x in enumerate(inputs):
         row = [f"{v:g}" for v in x]
-        row += [f"{v:.6f}" for v in values[i]]
-        row += [int(c) for c in classes[i]]
         if targets is not None:
             row += [int(t) for t in targets[i]]
+        row += [int(c) for c in classes[i]]
+        row += [f"{v:.6f}" for v in values[i]]
         rows.append(row)
     save_csv(path, header, rows)
 

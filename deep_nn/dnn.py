@@ -685,13 +685,14 @@ def save_series_predictions(network, inputs, next_changes, threshold, first,
     for i, (p_rise, p_fall) in enumerate(probabilities.T):
         rows.append([
             first + i + window + 1,
+            CLASS_NAMES[actual[i]] if i < len(actual) else "",
+            CLASS_NAMES[predicted[i]],
             f"{p_rise:.6f}",
             f"{p_fall:.6f}",
-            CLASS_NAMES[predicted[i]],
-            CLASS_NAMES[actual[i]] if i < len(actual) else "",
         ])
     results.save_csv(
-        path, ["index", "p_rise", "p_fall", "predicted", "actual"], rows
+        path, ["index", "real_class", "predicted_class", "p_rise", "p_fall"],
+        rows
     )
 
     # A last sample without a label is the forecast beyond the data.

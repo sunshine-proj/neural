@@ -865,13 +865,13 @@ static void classify_image(Report *report, const char *path,
 
     write_quoted(report->csv, path);
     fputc(',', report->csv);
-    write_quoted(report->csv, report->classes[predicted]);
-    fputc(',', report->csv);
     if (actual >= 0) {
         write_quoted(report->csv, report->classes[actual]);
         report->labelled++;
         report->correct += predicted == actual;
     }
+    fputc(',', report->csv);
+    write_quoted(report->csv, report->classes[predicted]);
     for (int i = 0; i < CLASSES; i++)
         fprintf(report->csv, ",%.6f", probabilities[i]);
     fputc('\n', report->csv);
@@ -925,7 +925,7 @@ static void predict(const char *input, const char *model_path,
     load_model(report.net, report.classes, model_path);
     report.csv = results_create(csv_path);
 
-    fprintf(report.csv, "image,predicted,actual");
+    fprintf(report.csv, "image,real_class,predicted_class");
     for (int i = 0; i < CLASSES; i++) {
         fputc(',', report.csv);
         write_quoted(report.csv, report.classes[i]);

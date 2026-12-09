@@ -13,3 +13,6 @@ __pycache__/
 # Saved CNN models from before results/ (which has its own .gitignore)
 cnn_model.bin
 cnn_model.pth
+
+# Python virtual environment
+/.venv/
