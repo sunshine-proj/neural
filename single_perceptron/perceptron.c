@@ -160,8 +160,10 @@ static void train(Perceptron *p, const LogicTable *table, History *history)
                         table->targets};
     int epoch;
 
-    history_write_header(history, "perceptron", "logic", "step", MAX_EPOCHS,
-                         layers, 2, 0, &rows);
+    history_write_header(history, &(HistoryHeader){
+        .network = "perceptron", .task = "logic", .activation = "step",
+        .epochs = MAX_EPOCHS, .layers = layers, .layer_count = 2,
+        .rows = &rows});
     record_history(history, p, 0, MAX_EPOCHS, table);
 
     for (epoch = 1; epoch <= MAX_EPOCHS; epoch++) {

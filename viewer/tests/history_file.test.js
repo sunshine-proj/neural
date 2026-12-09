@@ -155,3 +155,76 @@ test("rejects recurrent weights of the wrong size", () => {
             RECURRENT_HEADER, recurrentSnapshot(0, { recurrent: [[1, 2], [3]] }))),
         /line 2: recurrent row must be a list of 2 numbers/);
 });
+
+/* A header and snapshot for a gated layer: 1 input, 2 units, 2 gates. */
+const GATED_HEADER = {
+    ...RECURRENT_HEADER, network: "gru", recurrent: 1,
+    gates: ["reset", "update"],
+};
+
+function gate(value) {
+    return {
+        input: [[value, value]], recurrent: [[0.1, 0.2], [0.3, -0.4]],
+        bias: [0, value],
+    };
+}
+
+function gatedSnapshot(epoch, changes = {}) {
+    return {
+        epoch, loss: 0.5, weights: [[], [[0.3], [0.4]]],
+        biases: [[], [0.1]], gates: [gate(0.5), gate(-0.9)], ...changes,
+    };
+}
+
+test("reads gates and scales by the largest gate weight", () => {
+    const result = HistoryFile.parse(file(GATED_HEADER, gatedSnapshot(0)));
+    assert.strictEqual(result.maxRecurrent, 0.9);
+});
+
+test("joins a gate into one grid with the bias as the last row", () => {
+    const grid = HistoryFile.stackGate(gate(0.5));
+    assert.deepStrictEqual(grid, [[0.5, 0.5], [0.1, 0.2], [0.3, -0.4],
+                                  [0, 0.5]]);
+});
+
+test("rejects gates without a recurrent layer", () => {
+    const { recurrent, ...header } = GATED_HEADER;
+    assert.throws(
+        () => HistoryFile.parse(file(header, gatedSnapshot(0))),
+        /line 1: gates need a recurrent layer/);
+});
+
+test("rejects duplicate gate names", () => {
+    assert.throws(
+        () => HistoryFile.parse(file(
+            { ...GATED_HEADER, gates: ["a", "a"] }, gatedSnapshot(0))),
+        /line 1: gates must list distinct gate names/);
+});
+
+test("rejects a snapshot with the wrong number of gates", () => {
+    assert.throws(
+        () => HistoryFile.parse(file(
+            GATED_HEADER, gatedSnapshot(0, { gates: [gate(0.5)] }))),
+        /line 2: gates must have 2 entries/);
+});
+
+test("rejects a gate with a bias of the wrong size", () => {
+    assert.throws(
+        () => HistoryFile.parse(file(GATED_HEADER, gatedSnapshot(0, {
+            gates: [gate(0.5), { ...gate(0.5), bias: [1] }] }))),
+        /line 2: gates\[1\] bias must be a list of 2 numbers/);
+});
+
+test("rejects weights into a gated layer that are not empty", () => {
+    assert.throws(
+        () => HistoryFile.parse(file(GATED_HEADER, gatedSnapshot(0, {
+            weights: [[[0.1, 0.2]], [[0.3], [0.4]]] }))),
+        /line 2: weights\[0\] and biases\[0\] must be empty/);
+});
+
+test("refuses gated layers too large to draw", () => {
+    assert.throws(
+        () => HistoryFile.parse(file({
+            ...GATED_HEADER, layers: [1, 65, 1] }, gatedSnapshot(0))),
+        /line 1: the viewer draws gates for at most 64 units/);
+});

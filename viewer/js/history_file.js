@@ -10,6 +10,8 @@
 const HistoryFile = (() => {
     const FORMAT = "neural-history";
     const VERSION = 1;
+    /* Gate grids are drawn cell by cell, so larger layers are refused. */
+    const MAX_GATED_UNITS = 64;
 
     /*
      * Throw an error that names the line of the file.
@@ -84,6 +86,65 @@ const HistoryFile = (() => {
     }
 
     /*
+     * Check the gate names of a gated recurrent layer (LSTM or GRU).
+     *
+     * Purpose: gates replace the single recurrent matrix, so they only make
+     * sense for a layer the header marks as recurrent.
+     *
+     * Parameters:
+     *   header     - parsed first line
+     *   lineNumber - line of the file
+     */
+    function checkGateNames(header, lineNumber) {
+        const names = header.gates;
+
+        if (header.recurrent === undefined)
+            fail(lineNumber, "gates need a recurrent layer");
+        if (!Array.isArray(names) || names.length === 0 ||
+            !names.every((n) => typeof n === "string" && n !== "") ||
+            new Set(names).size !== names.length)
+            fail(lineNumber, "gates must list distinct gate names");
+        if (header.layers[header.recurrent] > MAX_GATED_UNITS)
+            fail(lineNumber, `the viewer draws gates for at most ` +
+                 `${MAX_GATED_UNITS} units`);
+    }
+
+    /*
+     * Check the gates of one snapshot.
+     *
+     * Purpose: each gate has its own weights from the layer's inputs, from
+     * its own previous state, and its own biases.
+     *
+     * Parameters:
+     *   snapshot   - parsed line
+     *   header     - the file's header, which names the gates
+     *   lineNumber - line of the file
+     */
+    function checkGates(snapshot, header, lineNumber) {
+        const layer = header.recurrent;
+        const units = header.layers[layer];
+        const inputs = header.layers[layer - 1];
+        const gates = snapshot.gates;
+
+        if (!Array.isArray(gates) || gates.length !== header.gates.length)
+            fail(lineNumber, `gates must have ${header.gates.length} entries`);
+        gates.forEach((gate, k) => {
+            const name = `gates[${k}]`;
+            if (gate === null || typeof gate !== "object" ||
+                !Array.isArray(gate.input) || gate.input.length !== inputs ||
+                !Array.isArray(gate.recurrent) ||
+                gate.recurrent.length !== units)
+                fail(lineNumber, `${name} needs input (${inputs} rows) and ` +
+                     `recurrent (${units} rows)`);
+            gate.input.forEach((row) => checkNumbers(
+                row, units, `${name} input row`, lineNumber));
+            gate.recurrent.forEach((row) => checkNumbers(
+                row, units, `${name} recurrent row`, lineNumber));
+            checkNumbers(gate.bias, units, `${name} bias`, lineNumber);
+        });
+    }
+
+    /*
      * Check the first line of a history file.
      *
      * Purpose: refuse files from another tool or a newer format version.
@@ -113,6 +174,8 @@ const HistoryFile = (() => {
                 fail(lineNumber, "recurrent must be the number of a hidden " +
                      "layer");
         }
+        if (header.gates !== undefined)
+            checkGateNames(header, lineNumber);
         if (header.inputs !== undefined) {
             const rows = header.inputs;
             if (!Array.isArray(rows) || !Array.isArray(header.targets) ||
@@ -176,7 +239,16 @@ const HistoryFile = (() => {
             snapshot.biases.length !== links)
             fail(lineNumber, `weights and biases must have ${links} layers`);
 
+        /* The link into a gated layer has its weights inside the gates. */
+        const gatedLink = header.gates ? header.recurrent - 1 : -1;
+
         for (let l = 0; l < links; l++) {
+            if (l === gatedLink) {
+                if (snapshot.weights[l].length || snapshot.biases[l].length)
+                    fail(lineNumber, `weights[${l}] and biases[${l}] must ` +
+                         "be empty, because the gates hold those weights");
+                continue;
+            }
             const matrix = snapshot.weights[l];
             if (!Array.isArray(matrix) || matrix.length !== layers[l])
                 fail(lineNumber, `weights[${l}] must have ${layers[l]} rows`);
@@ -185,7 +257,9 @@ const HistoryFile = (() => {
             checkNumbers(snapshot.biases[l], layers[l + 1],
                          `biases[${l}]`, lineNumber);
         }
-        if (header.recurrent !== undefined)
+        if (header.gates)
+            checkGates(snapshot, header, lineNumber);
+        else if (header.recurrent !== undefined)
             checkRecurrent(snapshot, header, lineNumber);
         if (snapshot.outputs !== undefined)
             checkRowValues(snapshot.outputs, (header.inputs || []).length,
@@ -207,6 +281,23 @@ const HistoryFile = (() => {
         if (!Array.isArray(values))
             return Math.abs(values);
         return values.reduce((max, item) => Math.max(max, largest(item)), 0);
+    }
+
+    /*
+     * Join the weights of one gate into a single grid.
+     *
+     * Purpose: a gate reads the layer's inputs, its own previous state and a
+     * bias, which the viewer draws as one grid. Row i, column j is the
+     * weight from source i to unit j; the sources are the inputs, then the
+     * units at the earlier step, then the bias as a last row.
+     *
+     * Parameters:
+     *   gate - {input, recurrent, bias} from a snapshot
+     *
+     * Returns: list of rows, each with one number per unit.
+     */
+    function stackGate(gate) {
+        return [...gate.input, ...gate.recurrent, gate.bias];
     }
 
     /*
@@ -247,8 +338,8 @@ const HistoryFile = (() => {
             checkSnapshot(record, header.value, lineNumber);
             maxWeight = Math.max(maxWeight, largest(record.weights));
             maxBias = Math.max(maxBias, largest(record.biases));
-            maxRecurrent = Math.max(maxRecurrent,
-                                    largest(record.recurrent || 0));
+            maxRecurrent = Math.max(maxRecurrent, largest(
+                record.recurrent || (record.gates || []).map(stackGate)));
             snapshots.push(record);
         });
 
@@ -263,7 +354,7 @@ const HistoryFile = (() => {
         };
     }
 
-    return { parse };
+    return { parse, stackGate };
 })();
 
 if (typeof module !== "undefined")

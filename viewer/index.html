@@ -37,18 +37,15 @@
                 <div id="network-tip" class="tooltip" hidden></div>
             </div>
             <div id="recurrent-box" hidden>
-                <h2>Recurrent weights</h2>
-                <p class="note">Row: neuron at the earlier step. Column:
-                    neuron now. Blue is positive, red hatched is negative;
-                    shade shows size.</p>
-                <div class="network-wrap">
-                    <svg id="recurrent" role="img"
-                         aria-label="Grid of the recurrent weights"></svg>
-                    <div id="recurrent-tip" class="tooltip" hidden></div>
+                <h2 id="grids-title">Recurrent weights</h2>
+                <p id="grids-note" class="note"></p>
+                <div id="grids" class="network-wrap">
+                    <div id="grid-figures"></div>
+                    <div id="grids-tip" class="tooltip" hidden></div>
                 </div>
                 <details>
-                    <summary>Show recurrent weights as a table</summary>
-                    <table id="recurrent-table"></table>
+                    <summary>Show these weights as tables</summary>
+                    <div id="grid-tables"></div>
                 </details>
             </div>
             <ul class="legend">
@@ -118,7 +115,7 @@
 <script src="js/svg.js"></script>
 <script src="js/history_file.js"></script>
 <script src="js/network_view.js"></script>
-<script src="js/recurrent_view.js"></script>
+<script src="js/weight_grid.js"></script>
 <script src="js/line_chart.js"></script>
 <script src="js/outputs_table.js"></script>
 <script src="js/app.js"></script>

@@ -13,7 +13,7 @@ const page = {
     index: 0,           /* snapshot being shown */
     timer: null,        /* playback interval, or null while paused */
     network: null,
-    recurrent: null,
+    grids: [],          /* weight grids of a recurrent layer, see makeGrids */
     lossChart: null,
     accuracyChart: null,
     outputs: null,
@@ -123,10 +123,10 @@ function openFile(name, file) {
     byId("empty").hidden = true;
     byId("viewer").hidden = false;
 
-    page.network = new NetworkView(byId("network"), header.layers);
-    page.recurrent = header.recurrent === undefined ? null :
-        new RecurrentView(byId("recurrent"), header.layers[header.recurrent]);
-    byId("recurrent-box").hidden = !page.recurrent;
+    page.network = new NetworkView(
+        byId("network"), header.layers, header.gates ? header.recurrent
+                                                     : undefined);
+    makeGrids(header);
     byId("accuracy-block").hidden = !file.hasAccuracy;
     byId("accuracy-readout").hidden = !file.hasAccuracy;
     page.outputs = header.inputs
@@ -144,30 +144,113 @@ function openFile(name, file) {
 }
 
 /*
- * Fill the table that lists the recurrent weights as text.
+ * Describe the rows of a weight grid.
+ *
+ * Purpose: the grid and its table name each source of a weight the same way.
+ *
+ * Parameters:
+ *   count - number of sources
+ *   label - function from the source's number to its name
+ *   group - name of the kind of source, for the separating lines
+ *
+ * Returns: list of {label, group}.
+ */
+function gridSources(count, label, group) {
+    return Array.from({ length: count },
+                      (_, i) => ({ label: label(i + 1), group }));
+}
+
+/*
+ * Build the weight grids of a recurrent layer.
+ *
+ * Purpose: a plain recurrent layer has one grid, a gated one (LSTM or GRU)
+ * has one per gate. Each grid knows how to find its matrix in a snapshot.
+ *
+ * Parameters:
+ *   header - header of the loaded file
+ */
+function makeGrids(header) {
+    const figures = byId("grid-figures");
+    const tables = byId("grid-tables");
+    const layer = header.recurrent;
+
+    clearElement(figures);
+    clearElement(tables);
+    page.grids = [];
+    byId("recurrent-box").hidden = layer === undefined;
+    if (layer === undefined)
+        return;
+
+    const units = header.layers[layer];
+    const earlier = gridSources(units, (i) => `unit ${i}, earlier step`,
+                                "state");
+    const names = header.gates || ["Recurrent weights"];
+
+    byId("grids-title").textContent =
+        header.gates ? "Gates" : "Recurrent weights";
+    byId("grids-note").textContent = header.gates
+        ? "Row: where a weight comes from (the inputs, then each unit at " +
+          "the earlier step, then the bias). Column: the unit it feeds. " +
+          "Blue is positive, red hatched is negative; shade shows size."
+        : "Row: unit at the earlier step. Column: unit now. Blue is " +
+          "positive, red hatched is negative; shade shows size.";
+
+    names.forEach((name, k) => {
+        const sources = header.gates
+            ? [...gridSources(header.layers[layer - 1],
+                              (i) => `input ${i}`, "input"),
+               ...earlier, { label: "bias", group: "bias" }]
+            : earlier;
+        const figure = document.createElement("figure");
+        const caption = figure.appendChild(
+            document.createElement("figcaption"));
+        const svg = svgElement("svg", {
+            class: "weight-grid", role: "img",
+            "aria-label": `Grid of the weights of ${name}`,
+        }, figure);
+
+        caption.textContent = name;
+        figures.appendChild(figure);
+        figure.className = "grid-figure";
+        page.grids.push({
+            grid: new WeightGrid(svg, sources, units, String(k)),
+            sources, name,
+            table: tables.appendChild(document.createElement("table")),
+            matrixOf: (snapshot) => header.gates
+                ? HistoryFile.stackGate(snapshot.gates[k])
+                : snapshot.recurrent,
+        });
+        page.grids[k].table.className = "grid-table";
+    });
+}
+
+/*
+ * Fill the table that lists one grid's weights as text.
  *
  * Purpose: the grid's data in a form that screen readers and copy-paste can
  * use.
  *
  * Parameters:
- *   matrix - recurrent weights of the current snapshot, matrix[i][j] from
- *            neuron i to neuron j
+ *   table   - <table> element to fill
+ *   name    - title of the grid
+ *   sources - the grid's rows, as {label}
+ *   matrix  - weights of the current snapshot, matrix[i][j] from source i to
+ *             unit j
  */
-function fillRecurrentTable(matrix) {
-    const table = byId("recurrent-table");
-
-    clearElement(table);
+function fillGridTable(table, name, sources, matrix) {
     const addHeader = (row, text) => {
         row.appendChild(document.createElement("th")).textContent = text;
     };
 
+    clearElement(table);
+    table.createCaption().textContent = name;
     const head = table.createTHead().insertRow();
-    addHeader(head, "from \\ to");
-    matrix.forEach((_, j) => addHeader(head, j + 1));
+    addHeader(head, "from \\ to unit");
+    matrix[0].forEach((_, j) => addHeader(head, j + 1));
     const body = table.createTBody();
     matrix.forEach((row, i) => {
         const tr = body.insertRow();
-        addHeader(tr, i + 1);
+        addHeader(tr, sources[i].label);
         row.forEach((weight) => {
             tr.insertCell().textContent = formatNumber(weight);
         });
@@ -189,9 +272,11 @@ function show(index) {
     const snapshot = snapshots[page.index];
 
     page.network.update(snapshot, page.file.maxWeight, page.file.maxBias);
-    if (page.recurrent) {
-        page.recurrent.update(snapshot.recurrent, page.file.maxRecurrent);
-        fillRecurrentTable(snapshot.recurrent);
+    for (const { grid, sources, name, table, matrixOf } of page.grids) {
+        const matrix = matrixOf(snapshot);
+
+        grid.update(matrix, page.file.maxRecurrent);
+        fillGridTable(table, name, sources, matrix);
     }
     page.lossChart.setCursor(page.index);
     page.accuracyChart.setCursor(page.index);
@@ -355,7 +440,7 @@ function start() {
     });
     byId("log-scale").addEventListener("change", drawCharts);
     for (const [svgId, tipId] of [["network", "network-tip"],
-                                  ["recurrent", "recurrent-tip"]]) {
+                                  ["grids", "grids-tip"]]) {
         byId(svgId).addEventListener(
             "pointermove", (e) => showTip(e, svgId, tipId));
         byId(svgId).addEventListener(

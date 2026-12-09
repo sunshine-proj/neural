@@ -144,9 +144,10 @@ a plot at the end if a display is available.
 ```sh
 cd lstm
 gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c ../common/timeseries.c \
-    ../common/results.c ../common/cli.c -o lstm_gru -lm
+    ../common/results.c ../common/cli.c ../common/history.c -o lstm_gru -lm
 ./lstm_gru                             # train both models
 ./lstm_gru --model gru --epochs 10
+./lstm_gru --model gru --history ../results/gru_history.jsonl
 python lstm_gru.py
 python lstm_gru.py --model lstm --data ../data/timeseries.csv
 ```
@@ -162,6 +163,8 @@ python lstm_gru.py --model lstm --data ../data/timeseries.csv
 | `--hidden-size N` | hidden units | 8 |
 | `--sequence-length N` | past values per input | 20 |
 | `--grad-check` | verify gradients, no training (C only) | off |
+| `--history FILE` | record training for the [viewer](#watching-a-network-learn); needs `--model lstm` or `gru` | none |
+| `--history-every N` | epochs between snapshots; needs `--history` | 1 |
 
 ### Convolutional network (image classification)
 
@@ -261,7 +264,7 @@ CNN files cannot, and `simple_rnn_numpy.py` has no C version.
 
 Some programs can record their training and the viewer replays it: the
 perceptron, the 2-2-1 network, the multilayer perceptron, the deep network and
-the vanilla RNN (`rnn_numpy`; LSTM/GRU and the CNN do not yet).
+the vanilla RNN (`rnn_numpy`) and LSTM/GRU (the CNN does not yet).
 
 ```sh
 cd multilayer
@@ -271,7 +274,8 @@ python mlp.py --activation tanh --history ../results/mlp_history.jsonl
 
 The other networks take the same two options, for example
 `./perceptron --history ../results/perceptron_history.jsonl`. The RNN records
-every epoch by default, and the viewer adds a grid of its recurrent weights.
+every epoch by default, and the viewer adds a grid of its recurrent weights
+(LSTM and GRU: one grid per gate).
 
 Then open `viewer/index.html` in a browser, choose the history file or drop it
 on the page. No server, build or internet connection is needed;

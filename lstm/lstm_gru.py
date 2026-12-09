@@ -11,7 +11,10 @@ units and predictions are in the file's units.
 The learned parameters and test predictions are saved in the results folder
 (see common/results.py). --predict runs the models on a new series, and --load
 uses saved parameters instead of training. The parameter files differ from
-those of lstm_gru.c, because PyTorch arranges its weights differently.
+those of lstm_gru.c, because PyTorch arranges its weights differently. With
+--history FILE, training of one model (--model lstm or --model gru) is also
+recorded for the viewer (see common/history.py); --history-every N sets the
+interval in epochs.
 
 Requirements:
     pip install torch numpy matplotlib
@@ -20,6 +23,7 @@ Examples:
     python lstm_gru.py --model lstm
     python lstm_gru.py --model gru
     python lstm_gru.py --model both
+    python lstm_gru.py --model gru --history ../results/gru_history.jsonl
 
     python lstm_gru.py --model both --hidden-size 32 --sequence-length 50 --epochs 100
     python lstm_gru.py --data other.csv --train-ratio 0.8
@@ -49,10 +53,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    add_history_options,
     add_model_options,
+    check_history_options,
     check_load_options,
     positive_int,
 )
+from common.history import History  # noqa: E402
 from common.timeseries import (  # noqa: E402
     DEFAULT_DATA_FILE,
     load_new_series,
@@ -62,6 +69,16 @@ from common.timeseries import (  # noqa: E402
 )
 
 MAX_HIDDEN_SIZE = 1024
+# Every epoch is recorded: a run has few epochs.
+DEFAULT_HISTORY_EVERY = 1
+
+# Gates in the order of the history file, with the position of each in the
+# weights PyTorch stores: its LSTM has input, forget, candidate, output; its
+# GRU has reset, update, candidate.
+GATE_ORDER = {
+    "lstm": [("forget", 1), ("input", 0), ("candidate", 2), ("output", 3)],
+    "gru": [("reset", 0), ("update", 1), ("candidate", 2)],
+}
 
 
 def set_seed(seed: int = 42) -> None:
@@ -214,6 +231,80 @@ def create_datasets(series, split, sequence_length):
     return TensorDataset(x_train, y_train), TensorDataset(x_test, y_test)
 
 
+def history_gates(model):
+    """
+    Collect the weights of every gate for a history snapshot.
+
+    Purpose: the viewer draws each gate's weights from the input, from the
+    previous hidden state, and its bias. PyTorch keeps two biases per gate;
+    they are added here, which is exact for every gate except a GRU's
+    candidate, where the second bias sits inside the reset gate's product.
+    The viewer only shows the number.
+
+    Args:
+        model: trained RecurrentRegressor with one recurrent layer.
+
+    Returns:
+        List with a dict of input, recurrent and bias per gate.
+    """
+
+    recurrent = model.recurrent
+    units = recurrent.hidden_size
+    weight_input = recurrent.weight_ih_l0.detach().cpu().numpy()
+    weight_state = recurrent.weight_hh_l0.detach().cpu().numpy()
+    bias = (recurrent.bias_ih_l0 + recurrent.bias_hh_l0).detach().cpu().numpy()
+
+    gates = []
+    for _, position in GATE_ORDER[model.model_type]:
+        rows = slice(position * units, (position + 1) * units)
+        # The viewer wants matrix[i][j] from source i to unit j, which is
+        # the transpose of the stored (unit, source) matrices.
+        gates.append({
+            "input": weight_input[rows].T,
+            "recurrent": weight_state[rows].T,
+            "bias": bias[rows],
+        })
+    return gates
+
+
+def record_history(history, model, epoch, epochs, train_dataset, device):
+    """
+    Write a snapshot of the model to the history file, if one is due.
+
+    Purpose: let the viewer replay training. The loss is the mean squared
+    error over all training windows with the weights being saved. There is
+    no accuracy, because the task is regression.
+
+    Args:
+        history: History to write to; may be disabled
+        model: the RecurrentRegressor being trained
+        epoch: number of epochs trained so far
+        epochs: number of epochs the run will train
+        train_dataset: the training windows
+        device: where the model lives
+    """
+
+    if not history.wanted(epoch, epochs):
+        return
+
+    x_train, y_train = train_dataset.tensors
+    model.eval()
+    with torch.no_grad():
+        loss = nn.functional.mse_loss(
+            model(x_train.to(device)), y_train.to(device)
+        ).item()
+
+    output = model.output_layer
+    history.write({
+        "epoch": epoch,
+        "loss": loss,
+        # The link into the gated layer is described by the gates.
+        "weights": [[], output.weight.detach().cpu().numpy().T],
+        "biases": [[], output.bias.detach().cpu().numpy()],
+        "gates": history_gates(model),
+    })
+
+
 def train_one_model(
     model_type: str,
     data_path: Path = DEFAULT_DATA_FILE,
@@ -223,6 +314,7 @@ def train_one_model(
     learning_rate: float = 0.001,
     hidden_size: int = 8,
     sequence_length: int = 20,
+    history: History = None,
 ):
     """
     Train and evaluate one architecture.
@@ -238,6 +330,7 @@ def train_one_model(
         learning_rate: Adam step size
         hidden_size: hidden units
         sequence_length: input length
+        history: History to record training in, or None
 
     Returns:
         (model, mean, std, run name).
@@ -276,6 +369,15 @@ def train_one_model(
     print(f"\nTraining {model_type.upper()} on {device}")
     print(f"Trainable parameters: {sum(p.numel() for p in model.parameters() if p.requires_grad)}")
 
+    history = history or History()
+    history.write_header(
+        network=model_type, language="py", task="series",
+        activation="sigmoid and tanh", epochs=epochs,
+        layers=[1, hidden_size, 1], recurrent=1,
+        gates=[name for name, _ in GATE_ORDER[model_type]],
+    )
+    record_history(history, model, 0, epochs, train_dataset, device)
+
     for epoch in range(1, epochs + 1):
         model.train()
         total_train_loss = 0.0
@@ -311,6 +413,7 @@ def train_one_model(
                 total_test_loss += loss.item() * x_batch.size(0)
 
         average_test_loss = total_test_loss / len(test_dataset)
+        record_history(history, model, epoch, epochs, train_dataset, device)
 
         if epoch == 1 or epoch % 5 == 0 or epoch == epochs:
             print(
@@ -318,6 +421,8 @@ def train_one_model(
                 f"train MSE: {average_train_loss:.6f} | "
                 f"test MSE: {average_test_loss:.6f}"
             )
+
+    history.close()
 
     # Show a few predictions.
     model.eval()
@@ -484,9 +589,15 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=0.001)
     parser.add_argument("--hidden-size", type=positive_int, default=8)
     parser.add_argument("--sequence-length", type=positive_int, default=20)
+    add_history_options(parser)
     add_model_options(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
+    check_history_options(parser, args)
+    if args.history and args.model == "both":
+        parser.error(
+            "--history records one model: use --model lstm or --model gru"
+        )
 
     if args.load:
         model, sequence_length, mean, std = load_params(args.load)
@@ -510,6 +621,9 @@ def main():
             learning_rate=args.learning_rate,
             hidden_size=args.hidden_size,
             sequence_length=args.sequence_length,
+            history=History(
+                args.history, args.history_every or DEFAULT_HISTORY_EVERY
+            ),
         )
         if args.predict:
             run_prediction(

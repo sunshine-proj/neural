@@ -367,9 +367,11 @@ static void write_history_header(const History *history, const MLP *net,
     if (table)
         rows = (HistoryRows){table->count, 1, &table->inputs[0][0],
                              table->targets};
-    history_write_header(history, "mlp", table ? "logic" : "series",
-                         activation_names[net->activation], epochs,
-                         net->sizes, LAYERS + 1, 0, table ? &rows : NULL);
+    history_write_header(history, &(HistoryHeader){
+        .network = "mlp", .task = table ? "logic" : "series",
+        .activation = activation_names[net->activation], .epochs = epochs,
+        .layers = net->sizes, .layer_count = LAYERS + 1,
+        .rows = table ? &rows : NULL});
 }
 
 /*

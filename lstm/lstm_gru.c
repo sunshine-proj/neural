@@ -16,15 +16,20 @@
  * ../common/results.h). --predict runs the models on a new series, and --load
  * uses saved parameters instead of training. The parameter files differ from
  * those of lstm_gru.py, because PyTorch arranges its weights differently.
+ * With --history FILE, training of one model (--model lstm or --model gru) is
+ * also recorded for the viewer in ../viewer (see ../common/history.h);
+ * --history-every N sets the interval in epochs.
  *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c ../common/timeseries.c \
- *         ../common/results.c ../common/cli.c -o lstm_gru -lm
+ *         ../common/results.c ../common/cli.c ../common/history.c \
+ *         -o lstm_gru -lm
  *
  * Run:
  *     ./lstm_gru                  (trains both, one after the other)
  *     ./lstm_gru --model lstm
  *     ./lstm_gru --model gru
+ *     ./lstm_gru --model gru --history ../results/gru_history.jsonl
  *     ./lstm_gru --model both --hidden-size 32 --sequence-length 50 --epochs 100
  *     ./lstm_gru --grad-check          (compare BPTT with numerical gradients)
  *     ./lstm_gru --data other.csv --train-ratio 0.8
@@ -55,17 +60,26 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/history.h"
 #include "../common/results.h"
 #include "../common/timeseries.h"
 
 #define DEFAULT_TRAIN_RATIO 0.9
 #define MAX_HIDDEN 1024
+/* Every epoch is recorded: a run has few epochs. */
+#define DEFAULT_HISTORY_EVERY 1
 
 /* Order of the weight blocks inside each cell type. */
 enum { LSTM_F, LSTM_I, LSTM_G, LSTM_O, LSTM_GATES };
 enum { GRU_R, GRU_Z, GRU_N, GRU_GATES };
 
 typedef enum { MODEL_LSTM, MODEL_GRU } ModelType;
+
+/* Gate names for the history header, in the order of the enums above. */
+static const char *const LSTM_GATE_NAMES[] = {
+    "forget", "input", "candidate", "output"
+};
+static const char *const GRU_GATE_NAMES[] = {"reset", "update", "candidate"};
 
 typedef struct {
     ModelType type;
@@ -644,6 +658,57 @@ static void shuffle(int *values, int count)
 }
 
 /*
+ * Write a snapshot of the network to the history file, if one is due.
+ *
+ * Purpose: let the viewer replay training. The loss is the mean squared
+ * error over all training windows with the weights being saved. There is no
+ * accuracy, because the task is regression. Each gate is written as its
+ * weights from the input, from the previous hidden state, and its bias.
+ *
+ * Parameters:
+ *   history - history to write to, possibly disabled
+ *   m       - network to record
+ *   epoch   - number of epochs trained so far
+ *   epochs  - number of epochs the run will train
+ *   series  - normalized series
+ *   split   - index of the first test value
+ */
+static void record_history(const History *history, Network *m, int epoch,
+                           int epochs, const double *series, int split)
+{
+    FILE *file = history->file;
+    int H = m->hidden, V = m->v_size;
+
+    if (!history_wanted(history, epoch, epochs))
+        return;
+
+    history_begin_snapshot(history, epoch,
+                           evaluate(m, series, m->seq_len, split), NAN);
+    /* The link into the gated layer is described by the gates; the output
+     * layer is an ordinary one. */
+    fputs("[],", file);
+    history_write_transpose(file, m->params + wy_offset(m), 1, H, H);
+    fputs("],\"biases\":[[],", file);
+    history_write_numbers(file, m->params + by_offset(m), 1);
+    fputs("],\"gates\":[", file);
+    for (int g = 0; g < m->gates; g++) {
+        const double *W = m->params + w_offset(m, g);
+
+        /* Row j of W holds the weights into unit j: column 0 from the input,
+         * the other columns from the previous hidden state. The viewer wants
+         * them from source to unit, so both are written transposed. */
+        fputs(g ? ",{\"input\":" : "{\"input\":", file);
+        history_write_transpose(file, W, H, 1, V);
+        fputs(",\"recurrent\":", file);
+        history_write_transpose(file, W + 1, H, H, V);
+        fputs(",\"bias\":", file);
+        history_write_numbers(file, m->params + b_offset(m, g), H);
+        fputc('}', file);
+    }
+    fputs("]}\n", file);
+}
+
+/*
  * Train with mini-batches and print progress.
  *
  * Purpose: fit the network to the training part of the series.
@@ -656,12 +721,24 @@ static void shuffle(int *values, int count)
  *   epochs        - passes over the training windows
  *   batch_size    - windows per update
  *   learning_rate - Adam step size
+ *   history       - where to record training, possibly disabled
  */
 static void train(Network *m, const double *series, int split, int count,
-                  int epochs, int batch_size, double learning_rate)
+                  int epochs, int batch_size, double learning_rate,
+                  History *history)
 {
     int train_count = split - m->seq_len;
     int *order = xcalloc(train_count, sizeof(int));
+    int layers[] = {1, m->hidden, 1};
+    int lstm = m->type == MODEL_LSTM;
+
+    history_write_header(history, &(HistoryHeader){
+        .network = lstm ? "lstm" : "gru", .task = "series",
+        .activation = "sigmoid and tanh", .epochs = epochs,
+        .layers = layers, .layer_count = 3, .recurrent = 1,
+        .gates = lstm ? LSTM_GATE_NAMES : GRU_GATE_NAMES,
+        .gate_count = m->gates});
+    record_history(history, m, 0, epochs, series, split);
 
     for (int i = 0; i < train_count; i++)
         order[i] = m->seq_len + i;       /* target indices */
@@ -693,8 +770,10 @@ static void train(Network *m, const double *series, int split, int count,
             printf("Epoch %3d/%d | train MSE: %.6f | test MSE: %.6f\n",
                    epoch, epochs, total_loss / train_count,
                    evaluate(m, series, split, count));
+        record_history(history, m, epoch, epochs, series, split);
     }
 
+    history_close(history);
     free(order);
 }
 
@@ -886,6 +965,7 @@ static void usage(const char *program)
             "          [--epochs N] [--batch-size N] [--learning-rate X]\n"
             "          [--hidden-size N] [--sequence-length N] [--grad-check]\n"
             "          [--data FILE.csv] [--train-ratio X]\n"
+            "          [--history FILE.jsonl [--history-every N]]\n"
             "          [--predict FILE.csv]\n"
             "       %s --load PARAMS --predict FILE.csv\n",
             program, program);
@@ -913,6 +993,8 @@ int main(int argc, char **argv)
     const char *load_path = NULL;
     const char *predict_path = NULL;
     int training_option = 0;
+    const char *history_path = NULL;
+    int history_every = 0;
 
     for (int a = 1; a < argc; a++) {
         const char *name = argv[a];
@@ -943,6 +1025,10 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
         }
+        else if (strcmp(name, "--history") == 0)
+            history_path = value;
+        else if (strcmp(name, "--history-every") == 0)
+            history_every = (int)cli_number(name, value, 1, 1000000);
         else if (strcmp(name, "--epochs") == 0)
             epochs = (int)cli_number(name, value, 1, 1000000);
         else if (strcmp(name, "--batch-size") == 0)
@@ -965,6 +1051,15 @@ int main(int argc, char **argv)
 
     if (load_path && (training_option || !predict_path)) {
         fprintf(stderr, "Use --load together with --predict only\n");
+        return EXIT_FAILURE;
+    }
+    if (history_every && !history_path) {
+        fprintf(stderr, "--history-every needs --history\n");
+        return EXIT_FAILURE;
+    }
+    if (history_path && (check_only || (run_lstm && run_gru))) {
+        fprintf(stderr, "--history records one trained model: use --model "
+                "lstm or --model gru, without --grad-check\n");
         return EXIT_FAILURE;
     }
     if (check_only && predict_path) {
@@ -1023,8 +1118,14 @@ int main(int argc, char **argv)
         } else {
             printf("\nTraining %s on cpu\n", label);
             printf("Trainable parameters: %d\n", model.param_count);
+            History history = {0};
+
+            if (history_path)
+                history_open(&history, history_path,
+                             history_every ? history_every
+                                           : DEFAULT_HISTORY_EVERY);
             train(&model, series, split, count, epochs, batch_size,
-                  learning_rate);
+                  learning_rate, &history);
 
             printf("\nExample predictions:\n");
             for (int t = split; t < split + 5 && t < count; t++) {

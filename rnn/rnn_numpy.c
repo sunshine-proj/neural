@@ -382,8 +382,10 @@ static void train(RNN *rnn, const double *series, int split, int epochs,
     }
     srand(42);
 
-    history_write_header(history, "rnn", "series", "tanh", epochs, layers, 3,
-                         1, NULL);
+    history_write_header(history, &(HistoryHeader){
+        .network = "rnn", .task = "series", .activation = "tanh",
+        .epochs = epochs, .layers = layers, .layer_count = 3,
+        .recurrent = 1});
     record_history(history, rnn, 0, epochs, series, split);
 
     for (int epoch = 1; epoch <= epochs; epoch++) {

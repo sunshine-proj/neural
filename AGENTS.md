@@ -102,7 +102,7 @@ Product requirements: [PRD.md](PRD.md).
 A network can record its training with `--history FILE` (and
 `--history-every N`, the interval in epochs) and the page in `viewer/` replays
 the file. The perceptron, the 2-2-1 network, the multilayer perceptron, the
-deep network and the vanilla RNN (`rnn_numpy`) do this so far; PRD.md lists what comes next. When you add
+deep network, the vanilla RNN (`rnn_numpy`) and the LSTM/GRU do this so far; PRD.md lists what comes next. When you add
 history to another network, follow this section so
 the viewer keeps working.
 
@@ -122,7 +122,8 @@ Header, the first line:
 | `activation` | hidden-layer activation name |
 | `epochs` | number of epochs the run trains (at most, for the perceptron, which stops once every row is right) |
 | `layers` | neurons per layer, input first |
-| `recurrent` | optional: number of the one hidden layer that feeds its previous state back into itself (a vanilla RNN) |
+| `recurrent` | optional: number of the one hidden layer that feeds its previous state back into itself (an RNN, LSTM or GRU) |
+| `gates` | optional, needs `recurrent`: names of the gates of that layer (LSTM or GRU), at most 64 units; in the files the LSTM order is forget, input, candidate, output and the GRU order reset, update, candidate |
 | `inputs`, `targets` | logic only: the truth-table rows and expected outputs; with one output `targets` is a number per row, with several a list per row |
 
 Snapshot, every following line:
@@ -133,7 +134,8 @@ Snapshot, every following line:
 | `loss`, `accuracy` | measured on the training data with these weights; `null` if not finite. Leave `accuracy` out for regression |
 | `weights` | per layer, `weights[l][i][j]` joins neuron `i` of layer `l` to neuron `j` of layer `l + 1` |
 | `biases` | per layer, `biases[l][j]` |
-| `recurrent` | only with a header `recurrent`: `recurrent[i][j]` joins neuron `i` of that layer at the earlier step to neuron `j` at the current step |
+| `recurrent` | only with a header `recurrent` and no `gates`: `recurrent[i][j]` joins neuron `i` of that layer at the earlier step to neuron `j` at the current step |
+| `gates` | only with a header `gates`: per gate `{"input", "recurrent", "bias"}`, where `input[i][j]` joins input `i` to unit `j`, `recurrent[i][j]` joins unit `i` at the earlier step to unit `j`, and `bias[j]` is the bias of unit `j`. The link into the gated layer is then described only here, so `weights` and `biases` hold an empty list for it |
 | `outputs` | logic only: the network output for each row of `inputs`, shaped like `targets` |
 
 Rules for writers:

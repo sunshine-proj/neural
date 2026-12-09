@@ -28,9 +28,12 @@ class NetworkView {
      * Parameters:
      *   svg    - <svg> element to draw into
      *   layers - number of neurons in each layer, input first
+     *   gated  - number of a layer whose weights are in gates (LSTM or GRU)
+     *            and so are not drawn as lines, or undefined
      */
-    constructor(svg, layers) {
+    constructor(svg, layers, gated) {
         this.layers = layers;
+        this.gated = gated;
         this.neurons = [];
         this.edges = [];
 
@@ -50,7 +53,7 @@ class NetworkView {
             this.edges.push(centers[l].map((from) =>
                 centers[l + 1].map((to) => svgElement("line", {
                     x1: from.x, y1: from.y, x2: to.x, y2: to.y,
-                    class: "edge",
+                    class: l + 1 === gated ? "edge plain" : "edge",
                 }, edgeLayer))));
         }
         centers.forEach((column, l) => {
@@ -118,6 +121,8 @@ class NetworkView {
     update(snapshot, maxWeight, maxBias) {
         this.edges.forEach((matrix, l) => matrix.forEach((row, i) =>
             row.forEach((line, j) => {
+                if (l + 1 === this.gated)
+                    return;
                 const weight = snapshot.weights[l][i][j];
                 const strength = maxWeight > 0 ? Math.abs(weight) / maxWeight
                                                : 0;
@@ -131,7 +136,7 @@ class NetworkView {
             })));
 
         this.neurons.forEach((column, l) => {
-            if (l === 0)
+            if (l === 0 || l === this.gated)
                 return;
             column.forEach((circle, j) => {
                 const bias = snapshot.biases[l - 1][j];

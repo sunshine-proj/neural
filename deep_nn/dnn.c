@@ -537,8 +537,10 @@ static void run_logic(Network *net, const double *inputs,
 {
     HistoryRows rows = {count, net->sizes[LAYERS], inputs, targets};
 
-    history_write_header(history, "dnn", "logic", "relu", LOGIC_EPOCHS,
-                         net->sizes, LAYERS + 1, 0, &rows);
+    history_write_header(history, &(HistoryHeader){
+        .network = "dnn", .task = "logic", .activation = "relu",
+        .epochs = LOGIC_EPOCHS, .layers = net->sizes,
+        .layer_count = LAYERS + 1, .rows = &rows});
     record_history(history, net, 0, LOGIC_EPOCHS, inputs, LOGIC_INPUTS,
                    targets, count, 1);
 
@@ -705,8 +707,10 @@ static double run_series(Network *net, const ChangeSet *set, int epochs,
     for (int s = 0; s < set->train_count; s++)
         order[s] = s;
 
-    history_write_header(history, "dnn", "series", "relu", epochs,
-                         net->sizes, LAYERS + 1, 0, NULL);
+    history_write_header(history, &(HistoryHeader){
+        .network = "dnn", .task = "series", .activation = "relu",
+        .epochs = epochs, .layers = net->sizes,
+        .layer_count = LAYERS + 1});
     record_history(history, net, 0, epochs, set->changes, 1, targets,
                    set->train_count, 0);
 

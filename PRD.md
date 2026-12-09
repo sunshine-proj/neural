@@ -1,8 +1,8 @@
 # Product requirements: training history and viewer
 
 Status: done for the fully connected networks (perceptron, 2-2-1 network,
-multilayer perceptron, deep network) and the vanilla RNN (`rnn_numpy`).
-`simple_rnn_numpy.py`, LSTM/GRU and the CNN are still open.
+multilayer perceptron, deep network), the vanilla RNN (`rnn_numpy`) and
+LSTM/GRU. `simple_rnn_numpy.py` and the CNN are still open.
 
 ## Problem
 
@@ -45,9 +45,9 @@ In scope:
 
 Out of scope for now (candidates for later):
 
-- History for `simple_rnn_numpy.py`, LSTM/GRU and the CNN. The vanilla RNN
-  added an optional `recurrent` matrix and a grid view; gates and convolution
-  filters need more fields and drawings.
+- History for `simple_rnn_numpy.py` and the CNN. The RNN added an optional
+  `recurrent` matrix and a grid view, LSTM/GRU added `gates`; convolution
+  filters need more fields and a different drawing.
 - Showing neuron activations for a chosen input.
 - Decision-boundary plots, test-set metrics, exporting video or GIF.
 - Live viewing while a program is still training.

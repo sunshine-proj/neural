@@ -55,23 +55,13 @@ int history_wanted(const History *history, int epoch, int epochs)
  * network writes its header through this function so the files agree.
  *
  * Parameters:
- *   history     - open history; nothing is written if it is disabled
- *   network     - network name, such as "mlp"
- *   task        - "logic" or "series"
- *   activation  - name of the hidden-layer activation
- *   epochs      - number of epochs that will be trained
- *   layers      - neurons per layer, input first
- *   layer_count - number of entries in layers
- *   recurrent   - number of the hidden layer that feeds its previous state
- *                 back into itself, or 0 if no layer does
- *   rows        - truth table being learned, or NULL for a time series;
- *                 targets are written as one number per row when there is
- *                 one output, else as a list per row
+ *   history - open history; nothing is written if it is disabled
+ *   header  - what to say; see HistoryHeader. Targets of the truth table are
+ *             written as one number per row when there is one output, else
+ *             as a list per row.
  */
-void history_write_header(const History *history, const char *network,
-                          const char *task, const char *activation,
-                          int epochs, const int *layers, int layer_count,
-                          int recurrent, const HistoryRows *rows)
+void history_write_header(const History *history,
+                          const HistoryHeader *header)
 {
     FILE *file = history->file;
 
@@ -80,15 +70,23 @@ void history_write_header(const History *history, const char *network,
     fprintf(file, "{\"format\":\"%s\",\"version\":%d,\"network\":\"%s\","
             "\"language\":\"c\",\"task\":\"%s\",\"activation\":\"%s\","
             "\"epochs\":%d,\"layers\":[",
-            HISTORY_FORMAT, HISTORY_VERSION, network, task, activation,
-            epochs);
-    for (int l = 0; l < layer_count; l++)
-        fprintf(file, l ? ",%d" : "%d", layers[l]);
+            HISTORY_FORMAT, HISTORY_VERSION, header->network, header->task,
+            header->activation, header->epochs);
+    for (int l = 0; l < header->layer_count; l++)
+        fprintf(file, l ? ",%d" : "%d", header->layers[l]);
     fputc(']', file);
-    if (recurrent > 0)
-        fprintf(file, ",\"recurrent\":%d", recurrent);
+    if (header->recurrent > 0)
+        fprintf(file, ",\"recurrent\":%d", header->recurrent);
+    if (header->gates) {
+        fputs(",\"gates\":[", file);
+        for (int g = 0; g < header->gate_count; g++)
+            fprintf(file, g ? ",\"%s\"" : "\"%s\"", header->gates[g]);
+        fputc(']', file);
+    }
 
-    if (rows) {
+    if (header->rows) {
+        const HistoryRows *rows = header->rows;
+
         fputs(",\"inputs\":", file);
         history_write_matrix(file, rows->inputs, rows->count, LOGIC_INPUTS,
                              LOGIC_INPUTS);

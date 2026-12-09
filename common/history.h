@@ -30,6 +30,20 @@ typedef struct {
     const double *targets;   /* count x outputs */
 } HistoryRows;
 
+/* What the first line of a history file says. Unused fields stay zero. */
+typedef struct {
+    const char *network;         /* such as "mlp" */
+    const char *task;            /* "logic" or "series" */
+    const char *activation;      /* name of the hidden-layer activation */
+    int epochs;                  /* epochs the run trains, at most */
+    const int *layers;           /* neurons per layer, input first */
+    int layer_count;             /* entries in layers */
+    int recurrent;               /* hidden layer that feeds back, or 0 */
+    const char *const *gates;    /* gate names of an LSTM or GRU, or NULL */
+    int gate_count;              /* entries in gates */
+    const HistoryRows *rows;     /* truth table, or NULL for a series */
+} HistoryHeader;
+
 typedef struct {
     FILE *file;        /* NULL while history is disabled */
     const char *path;  /* for error messages */
@@ -38,10 +52,8 @@ typedef struct {
 
 void history_open(History *history, const char *path, int every);
 int history_wanted(const History *history, int epoch, int epochs);
-void history_write_header(const History *history, const char *network,
-                          const char *task, const char *activation,
-                          int epochs, const int *layers, int layer_count,
-                          int recurrent, const HistoryRows *rows);
+void history_write_header(const History *history,
+                          const HistoryHeader *header);
 void history_begin_snapshot(const History *history, int epoch, double loss,
                             double accuracy);
 void history_write_number(FILE *file, double value);

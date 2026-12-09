@@ -267,8 +267,10 @@ static void train(Network *net, const LogicTable *table, History *history)
     HistoryRows rows = {table->count, 1, &table->inputs[0][0],
                         table->targets};
 
-    history_write_header(history, "xor_2_2_1", "logic", "sigmoid", EPOCHS,
-                         layers, 3, 0, &rows);
+    history_write_header(history, &(HistoryHeader){
+        .network = "xor_2_2_1", .task = "logic", .activation = "sigmoid",
+        .epochs = EPOCHS, .layers = layers, .layer_count = 3,
+        .rows = &rows});
     record_history(history, net, 0, table);
     for (int epoch = 1; epoch <= EPOCHS; epoch++) {
         double loss = train_epoch(net, table);
