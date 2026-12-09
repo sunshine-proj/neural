@@ -10,7 +10,9 @@ No deep-learning framework is required.
 
 The learned parameters and test predictions are saved in the results folder
 (see common/results.py). --predict runs the model on a new series, and --load
-uses saved parameters instead of training.
+uses saved parameters instead of training. With --history FILE, training is
+also recorded for the viewer (see common/history.py); --history-every N sets
+the interval in epochs.
 
 Install:
     python -m pip install numpy matplotlib
@@ -18,6 +20,7 @@ Install:
 Run:
     python rnn_numpy.py
     python rnn_numpy.py --data ../data/timeseries.csv --epochs 10
+    python rnn_numpy.py --history ../results/rnn_history.jsonl
     python rnn_numpy.py --load ../results/rnn_py_synthetic_params.txt \\
         --predict ../data/timeseries.csv
 """
@@ -32,10 +35,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    add_history_options,
     add_model_options,
+    check_history_options,
     check_load_options,
     positive_int,
 )
+from common.history import History  # noqa: E402
 from common.timeseries import (  # noqa: E402
     load_new_series,
     load_series,
@@ -44,6 +50,9 @@ from common.timeseries import (  # noqa: E402
 )
 
 WINDOW_SIZE = 20
+DEFAULT_EPOCHS = 25
+# Every epoch is recorded: a run has few epochs.
+DEFAULT_HISTORY_EVERY = 1
 # Attribute names of the weights and biases, in file order.
 PARAMETER_NAMES = ("Wxh", "Whh", "Why", "bh", "by")
 
@@ -219,6 +228,39 @@ class VanillaRNN:
 
         return float(loss)
 
+    def record_history(self, history, epoch, epochs, inputs, targets):
+        """
+        Write a snapshot of the network to the history file, if one is due.
+
+        Purpose: let the viewer replay training. The loss is the mean squared
+        error over all training windows with the weights being saved. There
+        is no accuracy, because the task is regression.
+
+        Args:
+            history: History to write to; may be disabled
+            epoch: number of epochs trained so far
+            epochs: number of epochs the run will train
+            inputs: training windows, each of shape (time_steps, 1)
+            targets: the expected values for each window, same shape
+        """
+
+        if not history.wanted(epoch, epochs):
+            return
+
+        loss = np.mean([
+            np.mean((self.predict(x) - y) ** 2)
+            for x, y in zip(inputs, targets)
+        ])
+        # The viewer wants weights[l][i][j] from neuron i to neuron j, which
+        # is the transpose of each matrix.
+        history.write({
+            "epoch": epoch,
+            "loss": loss,
+            "weights": [self.Wxh.T, self.Why.T],
+            "biases": [self.bh.ravel(), self.by.ravel()],
+            "recurrent": self.Whh.T,
+        })
+
     def predict(self, sequence):
         """
         Compute predictions for a sequence.
@@ -378,10 +420,13 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description="Train a vanilla RNN.")
     parser.add_argument("--data", type=Path, help="CSV time series to learn")
     parser.add_argument("--train-ratio", type=float, default=0.8)
-    parser.add_argument("--epochs", type=positive_int, default=25)
+    parser.add_argument("--epochs", type=positive_int,
+                        default=DEFAULT_EPOCHS)
+    add_history_options(parser)
     add_model_options(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
+    check_history_options(parser, args)
     return args
 
 
@@ -412,7 +457,7 @@ def run_training(rnn, args):
 
     Args:
         rnn: network to train
-        args: parsed command-line options
+        args: parsed command-line options, including the history options
 
     Returns:
         (mean, std, run name).
@@ -434,6 +479,14 @@ def run_training(rnn, args):
     train_x, train_y = make_windows(series[:split], window_size)
 
     epochs = args.epochs
+    history = History(
+        args.history, args.history_every or DEFAULT_HISTORY_EVERY
+    )
+    history.write_header(
+        network="rnn", language="py", task="series", activation="tanh",
+        epochs=epochs, layers=[1, rnn.hidden_size, 1], recurrent=1,
+    )
+    rnn.record_history(history, 0, epochs, train_x, train_y)
     for epoch in range(1, epochs + 1):
         # Shuffle windows each epoch.
         order = np.random.permutation(len(train_x))
@@ -447,6 +500,8 @@ def run_training(rnn, args):
             f"Epoch {epoch:02d}/{epochs} - "
             f"mean training loss: {np.mean(losses):.6f}"
         )
+        rnn.record_history(history, epoch, epochs, train_x, train_y)
+    history.close()
 
     # Predict each next value from a rolling 20-point input window.
     predictions = np.asarray(

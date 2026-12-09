@@ -59,6 +59,31 @@ const HistoryFile = (() => {
     }
 
     /*
+     * Check a value that holds one entry per row of the truth table.
+     *
+     * Purpose: shared by the header's targets and the snapshots' outputs. A
+     * network with one output has a plain number per row; a network with
+     * several outputs has a list of numbers per row.
+     *
+     * Parameters:
+     *   values      - the value to check
+     *   rows        - number of truth-table rows
+     *   outputCount - neurons in the last layer
+     *   name        - field name for the message
+     *   lineNumber  - line of the file
+     */
+    function checkRowValues(values, rows, outputCount, name, lineNumber) {
+        if (outputCount === 1) {
+            checkNumbers(values, rows, name, lineNumber);
+            return;
+        }
+        if (!Array.isArray(values) || values.length !== rows)
+            fail(lineNumber, `${name} must be a list of ${rows} rows`);
+        values.forEach((row) => checkNumbers(
+            row, outputCount, `${name} row`, lineNumber));
+    }
+
+    /*
      * Check the first line of a history file.
      *
      * Purpose: refuse files from another tool or a newer format version.
@@ -82,6 +107,12 @@ const HistoryFile = (() => {
                  "more layers");
         if (!Number.isInteger(header.epochs) || header.epochs < 1)
             fail(lineNumber, "epochs must be a whole number of at least 1");
+        if (header.recurrent !== undefined) {
+            if (!Number.isInteger(header.recurrent) ||
+                header.recurrent < 1 || header.recurrent > layers.length - 2)
+                fail(lineNumber, "recurrent must be the number of a hidden " +
+                     "layer");
+        }
         if (header.inputs !== undefined) {
             const rows = header.inputs;
             if (!Array.isArray(rows) || !Array.isArray(header.targets) ||
@@ -90,8 +121,31 @@ const HistoryFile = (() => {
                      "same length");
             rows.forEach((row) =>
                 checkNumbers(row, layers[0], "inputs row", lineNumber));
-            checkNumbers(header.targets, rows.length, "targets", lineNumber);
+            checkRowValues(header.targets, rows.length,
+                           layers[layers.length - 1], "targets", lineNumber);
         }
+    }
+
+    /*
+     * Check the recurrent weights of one snapshot.
+     *
+     * Purpose: a recurrent layer feeds its own previous state back in, which
+     * is a square matrix of weights beside the layer-to-layer ones. The
+     * header names the one hidden layer that has it.
+     *
+     * Parameters:
+     *   snapshot   - parsed line
+     *   header     - the file's header, which lists the recurrent layers
+     *   lineNumber - line of the file
+     */
+    function checkRecurrent(snapshot, header, lineNumber) {
+        const size = header.layers[header.recurrent];
+        const matrix = snapshot.recurrent;
+
+        if (!Array.isArray(matrix) || matrix.length !== size)
+            fail(lineNumber, `recurrent must have ${size} rows`);
+        matrix.forEach((row) => checkNumbers(
+            row, size, "recurrent row", lineNumber));
     }
 
     /*
@@ -131,9 +185,11 @@ const HistoryFile = (() => {
             checkNumbers(snapshot.biases[l], layers[l + 1],
                          `biases[${l}]`, lineNumber);
         }
+        if (header.recurrent !== undefined)
+            checkRecurrent(snapshot, header, lineNumber);
         if (snapshot.outputs !== undefined)
-            checkNumbers(snapshot.outputs, (header.inputs || []).length,
-                         "outputs", lineNumber);
+            checkRowValues(snapshot.outputs, (header.inputs || []).length,
+                           layers[layers.length - 1], "outputs", lineNumber);
     }
 
     /*
@@ -161,14 +217,16 @@ const HistoryFile = (() => {
      * Parameters:
      *   text - whole file content
      *
-     * Returns: {header, snapshots, maxWeight, maxBias}; throws an Error
-     * whose message names the problem and its line.
+     * Returns: {header, snapshots, maxWeight, maxBias, maxRecurrent,
+     * hasAccuracy}; throws an Error whose message names the problem and its
+     * line.
      */
     function parse(text) {
         const header = { value: null };
         const snapshots = [];
         let maxWeight = 0;
         let maxBias = 0;
+        let maxRecurrent = 0;
 
         text.split("\n").forEach((line, index) => {
             const lineNumber = index + 1;
@@ -189,6 +247,8 @@ const HistoryFile = (() => {
             checkSnapshot(record, header.value, lineNumber);
             maxWeight = Math.max(maxWeight, largest(record.weights));
             maxBias = Math.max(maxBias, largest(record.biases));
+            maxRecurrent = Math.max(maxRecurrent,
+                                    largest(record.recurrent || 0));
             snapshots.push(record);
         });
 
@@ -196,7 +256,11 @@ const HistoryFile = (() => {
             throw new Error("the file is empty");
         if (snapshots.length === 0)
             throw new Error("the file has a header but no snapshots");
-        return { header: header.value, snapshots, maxWeight, maxBias };
+        return {
+            header: header.value, snapshots, maxWeight, maxBias,
+            maxRecurrent,
+            hasAccuracy: snapshots.some((s) => typeof s.accuracy === "number"),
+        };
     }
 
     return { parse };

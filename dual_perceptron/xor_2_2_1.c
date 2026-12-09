@@ -10,16 +10,20 @@
  *
  * The learned parameters and predictions are saved in ../results (see
  * ../common/results.h). --predict runs the model on new data, and --load uses
- * saved parameters instead of training.
+ * saved parameters instead of training. With --history FILE, training is also
+ * recorded for the viewer in ../viewer (see ../common/history.h);
+ * --history-every N sets the interval in epochs.
  *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c ../common/logic.c \
- *         ../common/results.c ../common/cli.c -o xor_2_2_1 -lm
+ *         ../common/results.c ../common/cli.c ../common/history.c \
+ *         -o xor_2_2_1 -lm
  *
  * Run:
  *     ./xor_2_2_1
  *     ./xor_2_2_1 --seed 3      (different initial weights)
  *     ./xor_2_2_1 --logic ../data/and.csv
+ *     ./xor_2_2_1 --history ../results/xor_2_2_1_history.jsonl
  *     ./xor_2_2_1 --load ../results/xor_2_2_1_c_xor_params.txt \
  *         --predict ../data/xor_test.csv
  */
@@ -30,6 +34,7 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/history.h"
 #include "../common/logic.h"
 #include "../common/results.h"
 
@@ -38,6 +43,8 @@
 #define LEARNING_RATE 1.0
 #define EPOCHS 30000
 #define PRINT_EVERY 5000
+/* About 100 snapshots per run. */
+#define DEFAULT_HISTORY_EVERY 300
 
 typedef struct {
     double W1[HIDDEN][INPUTS];   /* input -> hidden */
@@ -194,19 +201,79 @@ static double train_epoch(Network *net, const LogicTable *table)
 }
 
 /*
+ * Write a snapshot of the network to the history file, if one is due.
+ *
+ * Purpose: let the viewer replay training. The loss and accuracy are
+ * measured on the truth table with the weights being saved.
+ *
+ * Parameters:
+ *   history - history to write to, possibly disabled
+ *   net     - network to record
+ *   epoch   - number of epochs trained so far
+ *   table   - truth table being learned
+ */
+static void record_history(const History *history, const Network *net,
+                           int epoch, const LogicTable *table)
+{
+    const double eps = 1e-12;
+    FILE *file = history->file;
+    double outputs[LOGIC_MAX_ROWS];
+    double loss = 0.0;
+    int correct = 0;
+
+    if (!history_wanted(history, epoch, EPOCHS))
+        return;
+
+    for (int s = 0; s < table->count; s++) {
+        double y = table->targets[s];
+        double a1[HIDDEN];
+        double p = forward(net, table->inputs[s], a1);
+        double clipped = p < eps ? eps : (p > 1.0 - eps ? 1.0 - eps : p);
+
+        loss -= y * log(clipped) + (1.0 - y) * log(1.0 - clipped);
+        correct += (p >= 0.5) == (y >= 0.5);
+        outputs[s] = p;
+    }
+
+    history_begin_snapshot(history, epoch, loss / table->count,
+                           (double)correct / table->count);
+    /* The viewer wants weights[l][i][j] from neuron i to neuron j, which is
+     * the transpose of W1[j][i]. */
+    history_write_transpose(file, &net->W1[0][0], HIDDEN, INPUTS, INPUTS);
+    fputc(',', file);
+    history_write_transpose(file, net->W2, 1, HIDDEN, HIDDEN);
+    fputs("],\"biases\":[", file);
+    history_write_numbers(file, net->b1, HIDDEN);
+    fputs(",[", file);
+    history_write_number(file, net->b2);
+    fputs("]],\"outputs\":", file);
+    history_write_numbers(file, outputs, table->count);
+    fputs("}\n", file);
+}
+
+/*
  * Train for EPOCHS epochs and print progress.
  *
  * Purpose: fit the network to the table.
  *
  * Parameters:
- *   net   - network to train
- *   table - truth table to learn
+ *   net     - network to train
+ *   table   - truth table to learn
+ *   history - where to record training, possibly disabled
  */
-static void train(Network *net, const LogicTable *table)
+static void train(Network *net, const LogicTable *table, History *history)
 {
+    static const int layers[] = {INPUTS, HIDDEN, 1};
+    HistoryRows rows = {table->count, 1, &table->inputs[0][0],
+                        table->targets};
+
+    history_write_header(history, "xor_2_2_1", "logic", "sigmoid", EPOCHS,
+                         layers, 3, 0, &rows);
+    record_history(history, net, 0, table);
     for (int epoch = 1; epoch <= EPOCHS; epoch++) {
         double loss = train_epoch(net, table);
 
+        record_history(history, net, epoch, table);
         if (epoch % PRINT_EVERY == 0)
             printf("Epoch %5d | loss = %.6f\n", epoch, loss);
     }
@@ -347,11 +414,16 @@ static void save_predictions(const Network *net, const LogicSamples *samples,
  *   net        - network to train
  *   logic_path - truth table file, or NULL for the built-in XOR gate
  *   seed       - random seed for the initial weights
+ *   history_path  - file to record training in, or NULL for none
+ *   history_every - epochs between snapshots, or 0 for the default
  *   run        - receives the name of the run, RESULTS_PATH_SIZE bytes
  */
 static void run_training(Network *net, const char *logic_path, unsigned seed,
+                         const char *history_path, int history_every,
                          char *run)
 {
+    History history = {0};
+
     /* Built-in training data: the XOR logic gate */
     LogicTable table = {
         4,
@@ -361,9 +433,13 @@ static void run_training(Network *net, const char *logic_path, unsigned seed,
     if (logic_path)
         logic_load(&table, logic_path);
 
+    if (history_path)
+        history_open(&history, history_path,
+                     history_every ? history_every : DEFAULT_HISTORY_EVERY);
     srand(seed);
     network_init(net);
-    train(net, &table);
+    train(net, &table, &history);
+    history_close(&history);
     print_results(net, &table, logic_path ? "Results" : "XOR results");
 
     LogicSamples samples = {table.count, 1, &table.inputs[0][0],
@@ -393,6 +469,8 @@ int main(int argc, char **argv)
     const char *logic_path = NULL;
     const char *load_path = NULL;
     const char *predict_path = NULL;
+    const char *history_path = NULL;
+    int history_every = 0;
     int training_option = 0;
 
     for (int a = 1; a < argc; a += 2) {
@@ -405,6 +483,12 @@ int main(int argc, char **argv)
         } else if (value && strcmp(name, "--logic") == 0) {
             logic_path = value;
             training_option = 1;
+        } else if (value && strcmp(name, "--history") == 0) {
+            history_path = value;
+            training_option = 1;
+        } else if (value && strcmp(name, "--history-every") == 0) {
+            history_every = (int)cli_number(name, value, 1, 1000000);
+            training_option = 1;
         } else if (value && strcmp(name, "--load") == 0) {
             load_path = value;
         } else if (value && strcmp(name, "--predict") == 0) {
@@ -412,11 +496,16 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr,
                     "Usage: %s [--seed N] [--logic FILE.csv]\n"
+                    "          [--history FILE.jsonl [--history-every N]]\n"
                     "          [--predict FILE.csv]\n"
                     "       %s --load PARAMS --predict FILE.csv\n",
                     argv[0], argv[0]);
             return EXIT_FAILURE;
         }
+    }
+    if (history_every && !history_path) {
+        fprintf(stderr, "--history-every needs --history\n");
+        return EXIT_FAILURE;
     }
     if (load_path && (training_option || !predict_path)) {
         fprintf(stderr, "Use --load together with --predict only\n");
@@ -430,7 +519,8 @@ int main(int argc, char **argv)
         load_params(&net, load_path);
         results_loaded_run_name(run, load_path);
     } else {
-        run_training(&net, logic_path, seed, run);
+        run_training(&net, logic_path, seed, history_path, history_every,
+                     run);
     }
 
     if (predict_path) {

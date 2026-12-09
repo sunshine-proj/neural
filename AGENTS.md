@@ -101,8 +101,9 @@ Product requirements: [PRD.md](PRD.md).
 
 A network can record its training with `--history FILE` (and
 `--history-every N`, the interval in epochs) and the page in `viewer/` replays
-the file. Only the multilayer perceptron does this so far; PRD.md lists what
-comes next. When you add history to another network, follow this section so
+the file. The perceptron, the 2-2-1 network, the multilayer perceptron, the
+deep network and the vanilla RNN (`rnn_numpy`) do this so far; PRD.md lists what comes next. When you add
+history to another network, follow this section so
 the viewer keeps working.
 
 ### History file format (version 1)
@@ -119,26 +120,28 @@ Header, the first line:
 | `network`, `language` | for example `"mlp"`, `"c"` or `"py"` |
 | `task` | `"logic"` or `"series"` |
 | `activation` | hidden-layer activation name |
-| `epochs` | number of epochs the run trains |
+| `epochs` | number of epochs the run trains (at most, for the perceptron, which stops once every row is right) |
 | `layers` | neurons per layer, input first |
-| `inputs`, `targets` | logic only: the truth-table rows and expected outputs |
+| `recurrent` | optional: number of the one hidden layer that feeds its previous state back into itself (a vanilla RNN) |
+| `inputs`, `targets` | logic only: the truth-table rows and expected outputs; with one output `targets` is a number per row, with several a list per row |
 
 Snapshot, every following line:
 
 | Field | Meaning |
 | --- | --- |
 | `epoch` | epochs trained so far; `0` is the state before training |
-| `loss`, `accuracy` | measured on the training data with these weights; `null` if not finite |
+| `loss`, `accuracy` | measured on the training data with these weights; `null` if not finite. Leave `accuracy` out for regression |
 | `weights` | per layer, `weights[l][i][j]` joins neuron `i` of layer `l` to neuron `j` of layer `l + 1` |
 | `biases` | per layer, `biases[l][j]` |
-| `outputs` | logic only: the network output for each row of `inputs` |
+| `recurrent` | only with a header `recurrent`: `recurrent[i][j]` joins neuron `i` of that layer at the earlier step to neuron `j` at the current step |
+| `outputs` | logic only: the network output for each row of `inputs`, shaped like `targets` |
 
 Rules for writers:
 
-- Write epoch 0, every `--history-every` epochs, and the last epoch.
+- Write epoch 0, every `--history-every` epochs, and the last epoch trained.
 - Never write `NaN` or `Infinity`; they are not JSON. Use `null`.
 - Put the shared code in `common/history.c` and `common/history.py`. A network
-  supplies only its own header and snapshot fields.
+  supplies only its own snapshot fields (and, in Python, its header fields).
 - `--history` is a training option. It cannot be combined with `--load`, and
   `--history-every` needs `--history`.
 - Open the history file only after the data has loaded, so a bad input file

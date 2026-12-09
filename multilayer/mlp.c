@@ -362,27 +362,14 @@ static double train_batch(MLP *net, const double *inputs, int stride,
 static void write_history_header(const History *history, const MLP *net,
                                  int epochs, const LogicTable *table)
 {
-    FILE *file = history->file;
+    HistoryRows rows;
 
-    if (!file)
-        return;
-    fprintf(file, "{\"format\":\"%s\",\"version\":%d,\"network\":\"mlp\","
-            "\"language\":\"c\",\"task\":\"%s\",\"activation\":\"%s\","
-            "\"epochs\":%d,\"layers\":[",
-            HISTORY_FORMAT, HISTORY_VERSION, table ? "logic" : "series",
-            activation_names[net->activation], epochs);
-    for (int l = 0; l <= LAYERS; l++)
-        fprintf(file, l ? ",%d" : "%d", net->sizes[l]);
-    fputc(']', file);
-
-    if (table) {
-        fputs(",\"inputs\":", file);
-        history_write_matrix(file, &table->inputs[0][0], table->count,
-                             LOGIC_INPUTS, LOGIC_INPUTS);
-        fputs(",\"targets\":", file);
-        history_write_numbers(file, table->targets, table->count);
-    }
-    fputs("}\n", file);
+    if (table)
+        rows = (HistoryRows){table->count, 1, &table->inputs[0][0],
+                             table->targets};
+    history_write_header(history, "mlp", table ? "logic" : "series",
+                         activation_names[net->activation], epochs,
+                         net->sizes, LAYERS + 1, 0, table ? &rows : NULL);
 }
 
 /*
@@ -423,10 +410,8 @@ static void record_history(const History *history, const MLP *net,
             outputs[s] = output;
     }
 
-    fprintf(file, "{\"epoch\":%d,\"loss\":", epoch);
-    history_write_number(file, squared_error / data->count);
-    fprintf(file, ",\"accuracy\":%.6f,\"weights\":[",
-            (double)correct / data->count);
+    history_begin_snapshot(history, epoch, squared_error / data->count,
+                           (double)correct / data->count);
     for (int l = 0; l < LAYERS; l++) {
         if (l > 0)
             fputc(',', file);

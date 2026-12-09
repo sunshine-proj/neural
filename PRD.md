@@ -1,6 +1,8 @@
 # Product requirements: training history and viewer
 
-Status: first version done for the multilayer perceptron (`multilayer/`).
+Status: done for the fully connected networks (perceptron, 2-2-1 network,
+multilayer perceptron, deep network) and the vanilla RNN (`rnn_numpy`).
+`simple_rnn_numpy.py`, LSTM/GRU and the CNN are still open.
 
 ## Problem
 
@@ -43,10 +45,9 @@ In scope:
 
 Out of scope for now (candidates for later):
 
-- History for the other networks: single perceptron, 2-2-1, deep network, RNN,
-  LSTM/GRU, CNN. The deep network is the natural next step, since it uses the
-  same layer layout. Recurrent and convolutional networks need new fields and
-  a different drawing.
+- History for `simple_rnn_numpy.py`, LSTM/GRU and the CNN. The vanilla RNN
+  added an optional `recurrent` matrix and a grid view; gates and convolution
+  filters need more fields and drawings.
 - Showing neuron activations for a chosen input.
 - Decision-boundary plots, test-set metrics, exporting video or GIF.
 - Live viewing while a program is still training.
@@ -104,9 +105,7 @@ Out of scope for now (candidates for later):
 
 ## Open questions
 
-- Should the other fully connected networks (single perceptron, 2-2-1, deep
-  network) reuse `task: "logic"`, with `layers` describing their own shape?
-  The deep network has two outputs, so `targets` and `outputs` would need to
-  become lists per row.
+- Resolved: the other fully connected networks reuse `task: "logic"`. With
+  several outputs (the deep network) `targets` and `outputs` are lists per row.
 - Is a built-in example loader worth the need for a server? Today the sample
   file must be opened by hand, because pages on `file://` cannot fetch files.

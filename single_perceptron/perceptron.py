@@ -6,11 +6,14 @@ common/logic.py). A single perceptron cannot learn XOR.
 
 The learned parameters and predictions are saved in the results folder (see
 common/results.py). --predict runs the model on new data, and --load uses
-saved parameters instead of training.
+saved parameters instead of training. With --history FILE, training is also
+recorded for the viewer (see common/history.py); --history-every N sets the
+interval in epochs.
 
 Run:
     python perceptron.py
     python perceptron.py --logic ../data/or.csv --predict ../data/or_test.csv
+    python perceptron.py --history ../results/perceptron_history.jsonl
     python perceptron.py --load ../results/perceptron_py_or_params.txt \\
         --predict ../data/or_test.csv
 """
@@ -24,13 +27,23 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
-from common.cli import add_model_options, check_load_options  # noqa: E402
+from common.cli import (  # noqa: E402
+    add_history_options,
+    add_model_options,
+    check_history_options,
+    check_load_options,
+)
+from common.history import History  # noqa: E402
 from common.logic import (  # noqa: E402
     load_logic,
     load_new_samples,
     print_accuracy,
     save_predictions,
 )
+
+MAX_EPOCHS = 1000
+# Training usually stops within a few epochs, so every epoch is recorded.
+DEFAULT_HISTORY_EVERY = 1
 
 
 class Perceptron:
@@ -120,7 +133,37 @@ class Perceptron:
     # 4. Training algorithm
     # --------------------------------------------------
 
-    def train(self, X, y):
+    def record_history(self, history, epoch, epochs, X, y):
+        """
+        Write a snapshot of the perceptron to the history file, if one is due.
+
+        Purpose: let the viewer replay training. The perceptron has no smooth
+        loss, so the loss is the mean squared error of its 0/1 answers, which
+        is the fraction of samples it gets wrong.
+
+        Args:
+            history: History to write to; may be disabled
+            epoch: number of epochs trained so far
+            epochs: epoch after which training ends; max_epochs unless
+                training stopped early, so the last epoch is always recorded
+            X: training inputs, shape (samples, inputs)
+            y: expected classes
+        """
+
+        if not history.wanted(epoch, epochs):
+            return
+
+        outputs = np.array([self.predict(x) for x in X])
+        history.write({
+            "epoch": epoch,
+            "loss": np.mean((outputs - y) ** 2),
+            "accuracy": np.mean(outputs == y),
+            "weights": [self.weights.reshape(-1, 1)],
+            "biases": [[self.bias]],
+            "outputs": outputs,
+        })
+
+    def train(self, X, y, history=None):
         """
         Apply the perceptron learning rule.
 
@@ -130,7 +173,11 @@ class Perceptron:
         Args:
             X: inputs, shape (samples, inputs)
             y: expected classes
+            history: History to record training in, or None
         """
+
+        history = history or History()
+        self.record_history(history, 0, self.max_epochs, X, y)
 
         for epoch in range(self.max_epochs):
 
@@ -163,8 +210,12 @@ class Perceptron:
             # Stop if all samples are classified correctly
             if total_errors == 0:
 
+                self.record_history(history, epoch + 1, epoch + 1, X, y)
+
                 print(f"Training completed at epoch {epoch + 1}")
                 break
+
+            self.record_history(history, epoch + 1, self.max_epochs, X, y)
 
         else:
             print("Maximum epochs reached.")
@@ -267,7 +318,7 @@ def classify(nn, X, targets, run, data=None):
         print_accuracy(classes, targets)
 
 
-def run_training(nn, logic_path):
+def run_training(nn, logic_path, history_path, history_every):
     """
     Train on a truth table, report and save the results.
 
@@ -276,6 +327,8 @@ def run_training(nn, logic_path):
     Args:
         nn: perceptron to train
         logic_path: truth table file, or None for the built-in AND gate
+        history_path: file to record training in, or None
+        history_every: epochs between snapshots
 
     Returns:
         The name of the run.
@@ -295,7 +348,13 @@ def run_training(nn, logic_path):
         y = np.array([0, 0, 0, 1])
 
     # Train neural network
-    nn.train(X, y)
+    history = History(history_path, history_every)
+    history.write_header(
+        network="perceptron", language="py", task="logic", activation="step",
+        epochs=nn.max_epochs, layers=[nn.input_size, 1], inputs=X, targets=y,
+    )
+    nn.train(X, y, history=history)
+    history.close()
 
     # Evaluate neural network
     nn.evaluate(X, y)
@@ -328,9 +387,11 @@ def parse_arguments():
 
     parser = argparse.ArgumentParser(description="Train a perceptron.")
     parser.add_argument("--logic", type=Path, help="truth table to learn")
+    add_history_options(parser)
     add_model_options(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
+    check_history_options(parser, args)
     return args
 
 
@@ -347,14 +408,17 @@ def main():
     nn = Perceptron(
         input_size=2,
         learning_rate=0.1,
-        max_epochs=1000
+        max_epochs=MAX_EPOCHS
     )
 
     if args.load:
         load_params(nn, args.load)
         run = results.loaded_run_name(args.load)
     else:
-        run = run_training(nn, args.logic)
+        run = run_training(
+            nn, args.logic, args.history,
+            args.history_every or DEFAULT_HISTORY_EVERY
+        )
 
     if args.predict:
         X, targets = load_new_samples(args.predict, 1)

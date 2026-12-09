@@ -130,6 +130,13 @@ main { padding: 20px; }
 .neuron.input { fill: var(--grid); }
 .neuron.positive { fill: var(--positive); }
 .neuron.negative { fill: var(--negative); }
+.cell.positive { fill: var(--positive); }
+.cell.negative { fill: var(--negative); }
+.hatch-line { stroke: var(--ink); stroke-width: 1.5; }
+#recurrent { width: 100%; max-width: 360px; height: auto; display: block;
+    margin: 0 auto; border: 1px solid var(--axis); }
+#recurrent-table { font-size: 11px; font-variant-numeric: tabular-nums; }
+#recurrent-table td, #recurrent-table th { padding: 2px 4px; }
 .layer-label { fill: var(--ink-secondary); font-size: 12px; }
 
 .legend {
@@ -211,4 +218,6 @@ details table { max-height: 240px; display: block; overflow-y: auto; }
 @media (forced-colors: active) {
     .edge.positive { stroke: Highlight; }
     .edge.negative { stroke: CanvasText; }
+    .cell.positive { fill: Highlight; }
+    .cell.negative { fill: CanvasText; }
 }

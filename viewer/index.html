@@ -36,6 +36,21 @@
                      lines whose width shows the weights"></svg>
                 <div id="network-tip" class="tooltip" hidden></div>
             </div>
+            <div id="recurrent-box" hidden>
+                <h2>Recurrent weights</h2>
+                <p class="note">Row: neuron at the earlier step. Column:
+                    neuron now. Blue is positive, red hatched is negative;
+                    shade shows size.</p>
+                <div class="network-wrap">
+                    <svg id="recurrent" role="img"
+                         aria-label="Grid of the recurrent weights"></svg>
+                    <div id="recurrent-tip" class="tooltip" hidden></div>
+                </div>
+                <details>
+                    <summary>Show recurrent weights as a table</summary>
+                    <table id="recurrent-table"></table>
+                </details>
+            </div>
             <ul class="legend">
                 <li><svg width="30" height="10" aria-hidden="true">
                     <line x1="0" y1="5" x2="30" y2="5" class="edge positive"
@@ -51,15 +66,17 @@
             <section class="panel" aria-label="Training progress">
                 <dl class="readout">
                     <div><dt>Loss</dt><dd id="loss">&mdash;</dd></div>
-                    <div><dt>Training accuracy</dt>
+                    <div id="accuracy-readout"><dt>Training accuracy</dt>
                          <dd id="accuracy">&mdash;</dd></div>
                 </dl>
                 <h2>Loss
                     <label class="inline"><input id="log-scale"
                         type="checkbox"> log scale</label></h2>
                 <div id="loss-chart" class="chart-box"></div>
-                <h2>Training accuracy</h2>
-                <div id="accuracy-chart" class="chart-box"></div>
+                <div id="accuracy-block">
+                    <h2>Training accuracy</h2>
+                    <div id="accuracy-chart" class="chart-box"></div>
+                </div>
                 <details>
                     <summary>Show data as a table</summary>
                     <table id="data-table">
@@ -101,6 +118,7 @@
 <script src="js/svg.js"></script>
 <script src="js/history_file.js"></script>
 <script src="js/network_view.js"></script>
+<script src="js/recurrent_view.js"></script>
 <script src="js/line_chart.js"></script>
 <script src="js/outputs_table.js"></script>
 <script src="js/app.js"></script>

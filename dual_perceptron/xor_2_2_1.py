@@ -9,7 +9,9 @@ It learns XOR, or a truth table given with --logic (see common/logic.py).
 
 The learned parameters and predictions are saved in the results folder (see
 common/results.py). --predict runs the model on new data, and --load uses
-saved parameters instead of training.
+saved parameters instead of training. With --history FILE, training is also
+recorded for the viewer (see common/history.py); --history-every N sets the
+interval in epochs.
 
 Dependencies:
     python -m pip install numpy
@@ -18,6 +20,7 @@ Run:
     python xor_2_2_1.py
     python xor_2_2_1.py --seed 3
     python xor_2_2_1.py --logic ../data/and.csv
+    python xor_2_2_1.py --history ../results/xor_2_2_1_history.jsonl
     python xor_2_2_1.py --load ../results/xor_2_2_1_py_xor_params.txt \\
         --predict ../data/xor_test.csv
 """
@@ -31,13 +34,23 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
-from common.cli import add_model_options, check_load_options  # noqa: E402
+from common.cli import (  # noqa: E402
+    add_history_options,
+    add_model_options,
+    check_history_options,
+    check_load_options,
+)
+from common.history import History  # noqa: E402
 from common.logic import (  # noqa: E402
     load_logic,
     load_new_samples,
     print_accuracy,
     save_predictions,
 )
+
+EPOCHS = 30000
+# About 100 snapshots per run.
+DEFAULT_HISTORY_EVERY = 300
 
 # Parameter names and shapes, in file order.
 PARAMETER_SHAPES = {"W1": (2, 2), "b1": (2, 1), "W2": (1, 2), "b2": (1, 1)}
@@ -123,7 +136,37 @@ class XORNetwork:
         return -np.mean(y_true * np.log(p) +
                         (1.0 - y_true) * np.log(1.0 - p))
 
-    def train(self, X, Y, epochs=30000, print_every=5000):
+    def record_history(self, history, epoch, epochs, X, Y):
+        """
+        Write a snapshot of the network to the history file, if one is due.
+
+        Purpose: let the viewer replay training. The loss and accuracy are
+        measured on the training samples with the weights being saved.
+
+        Args:
+            history: History to write to; may be disabled
+            epoch: number of epochs trained so far
+            epochs: number of epochs the run will train
+            X: inputs, shape (2, samples)
+            Y: targets, shape (1, samples)
+        """
+
+        if not history.wanted(epoch, epochs):
+            return
+
+        predictions = self.forward(X)
+        # The viewer wants weights[l][i][j] from neuron i to neuron j, which
+        # is the transpose of W.
+        history.write({
+            "epoch": epoch,
+            "loss": self.binary_cross_entropy(Y, predictions),
+            "accuracy": np.mean((predictions >= 0.5) == (Y >= 0.5)),
+            "weights": [self.W1.T, self.W2.T],
+            "biases": [self.b1.ravel(), self.b2.ravel()],
+            "outputs": predictions.ravel(),
+        })
+
+    def train(self, X, Y, epochs=EPOCHS, print_every=5000, history=None):
         """
         Full-batch gradient descent.
 
@@ -134,8 +177,11 @@ class XORNetwork:
             Y: targets, shape (1, samples)
             epochs: number of updates
             print_every: report interval, 0 for none
+            history: History to record training in, or None
         """
 
+        history = history or History()
+        self.record_history(history, 0, epochs, X, Y)
         number_of_samples = X.shape[1]
 
         for epoch in range(1, epochs + 1):
@@ -158,6 +204,8 @@ class XORNetwork:
             self.b2 -= self.learning_rate * db2
             self.W1 -= self.learning_rate * dW1
             self.b1 -= self.learning_rate * db1
+
+            self.record_history(history, epoch, epochs, X, Y)
 
             if print_every and epoch % print_every == 0:
                 print(f"Epoch {epoch:5d} | loss = {loss:.6f}")
@@ -238,7 +286,7 @@ def classify(network, X, targets, run, data=None):
         print_accuracy(classes.T, targets)
 
 
-def run_training(network, logic_path):
+def run_training(network, logic_path, history_path, history_every):
     """
     Train on a truth table, report and save the results.
 
@@ -247,6 +295,8 @@ def run_training(network, logic_path):
     Args:
         network: network to train
         logic_path: truth table file, or None for the built-in XOR gate
+        history_path: file to record training in, or None
+        history_every: epochs between snapshots
 
     Returns:
         The name of the run.
@@ -267,7 +317,14 @@ def run_training(network, logic_path):
         X, Y = inputs.T, targets.reshape(1, -1)
         title = "Results"
 
-    network.train(X, Y, epochs=30000, print_every=5000)
+    history = History(history_path, history_every)
+    history.write_header(
+        network="xor_2_2_1", language="py", task="logic",
+        activation="sigmoid", epochs=EPOCHS, layers=[2, 2, 1],
+        inputs=X.T, targets=Y.ravel(),
+    )
+    network.train(X, Y, epochs=EPOCHS, print_every=5000, history=history)
+    history.close()
 
     probabilities, predictions = network.predict(X)
 
@@ -310,9 +367,11 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description="Train a 2-2-1 network.")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--logic", type=Path, help="truth table to learn")
+    add_history_options(parser)
     add_model_options(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
+    check_history_options(parser, args)
     return args
 
 
@@ -330,7 +389,10 @@ def main():
         load_params(network, args.load)
         run = results.loaded_run_name(args.load)
     else:
-        run = run_training(network, args.logic)
+        run = run_training(
+            network, args.logic, args.history,
+            args.history_every or DEFAULT_HISTORY_EVERY
+        )
 
     if args.predict:
         inputs, targets = load_new_samples(args.predict, 1)

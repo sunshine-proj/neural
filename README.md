@@ -38,7 +38,7 @@ starts from the project root.
 ```sh
 cd single_perceptron
 gcc -std=c99 -O2 -Wall -Wextra perceptron.c ../common/logic.c \
-    ../common/results.c -o perceptron -lm
+    ../common/results.c ../common/cli.c ../common/history.c -o perceptron -lm
 ./perceptron                           # learn AND
 ./perceptron --logic ../data/or.csv
 python perceptron.py
@@ -50,7 +50,7 @@ python perceptron.py --logic ../data/or.csv
 ```sh
 cd dual_perceptron
 gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c ../common/logic.c \
-    ../common/results.c ../common/cli.c -o xor_2_2_1 -lm
+    ../common/results.c ../common/cli.c ../common/history.c -o xor_2_2_1 -lm
 ./xor_2_2_1                           # learn XOR
 ./xor_2_2_1 --logic ../data/and.csv
 ./xor_2_2_1 --seed 3                  # different initial weights
@@ -97,7 +97,7 @@ With ReLU, XOR often fails to train because some initial weights get stuck. Use
 ```sh
 cd deep_nn
 gcc -std=c99 -O2 -Wall -Wextra dnn.c ../common/timeseries.c ../common/logic.c \
-    ../common/results.c ../common/cli.c -o dnn -lm
+    ../common/results.c ../common/cli.c ../common/history.c -o dnn -lm
 ./dnn                                  # learn XOR and AND
 ./dnn --data ../data/timeseries.csv    # classify a time series
 ./dnn --logic ../data/or.csv
@@ -108,14 +108,16 @@ python dnn.py --data ../data/timeseries.csv
 
 Options (C and Python): `--seed`, `--logic`, `--data`, `--window`, `--epochs`
 and `--train-ratio`, as for the multilayer perceptron. With `--logic` the
-network has one output instead of two.
+network has one output instead of two. `--history` and `--history-every` work
+as for the multilayer perceptron (100 snapshots for logic, every epoch with
+`--data`).
 
 ### Vanilla RNN
 
 ```sh
 cd rnn
 gcc -std=c99 -O2 -Wall -Wextra rnn_numpy.c ../common/timeseries.c \
-    ../common/results.c ../common/cli.c -o rnn_numpy -lm
+    ../common/results.c ../common/cli.c ../common/history.c -o rnn_numpy -lm
 ./rnn_numpy                            # synthetic series
 ./rnn_numpy --data ../data/timeseries.csv
 python rnn_numpy.py
@@ -131,6 +133,8 @@ python simple_rnn_numpy.py --data ../data/timeseries.csv --epochs 5
 | `--epochs N` | training passes | 25 (`simple_rnn_numpy.py`: 30) |
 | `--csv FILE` | also save test predictions to this file (C only) | none |
 | `--grad-check` | verify gradients, no training (C only) | off |
+| `--history FILE` | record training for the [viewer](#watching-a-network-learn) (`rnn_numpy` only) | none |
+| `--history-every N` | epochs between snapshots; needs `--history` | 1 |
 
 The Python programs take much longer than the C one on large files. Both show
 a plot at the end if a display is available.
@@ -255,14 +259,19 @@ CNN files cannot, and `simple_rnn_numpy.py` has no C version.
 
 ## Watching a network learn
 
-Some programs can record their training and the viewer replays it. Only the
-multilayer perceptron supports this so far.
+Some programs can record their training and the viewer replays it: the
+perceptron, the 2-2-1 network, the multilayer perceptron, the deep network and
+the vanilla RNN (`rnn_numpy`; LSTM/GRU and the CNN do not yet).
 
 ```sh
 cd multilayer
 ./mlp --activation tanh --history ../results/mlp_history.jsonl
 python mlp.py --activation tanh --history ../results/mlp_history.jsonl
 ```
+
+The other networks take the same two options, for example
+`./perceptron --history ../results/perceptron_history.jsonl`. The RNN records
+every epoch by default, and the viewer adds a grid of its recurrent weights.
 
 Then open `viewer/index.html` in a browser, choose the history file or drop it
 on the page. No server, build or internet connection is needed;
@@ -271,7 +280,7 @@ on the page. No server, build or internet connection is needed;
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--history FILE` | record training in this file | none |
-| `--history-every N` | epochs between snapshots | 100 for XOR, 1 with `--data` |
+| `--history-every N` | epochs between snapshots | 100 for XOR (the 2-2-1 network 300, the perceptron 1), 1 with `--data` |
 
 `--history` cannot be combined with `--load`. The page shows the network with
 connection width and colour for each weight (solid blue is positive, dashed

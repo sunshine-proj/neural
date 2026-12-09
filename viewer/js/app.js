@@ -13,6 +13,7 @@ const page = {
     index: 0,           /* snapshot being shown */
     timer: null,        /* playback interval, or null while paused */
     network: null,
+    recurrent: null,
     lossChart: null,
     accuracyChart: null,
     outputs: null,
@@ -118,12 +119,16 @@ function openFile(name, file) {
     const header = file.header;
     byId("file-name").textContent =
         `${name} — ${header.network} (${header.language || "?"}), ` +
-        `${header.layers.join("-")}, ${header.activation || "?"} hidden ` +
-        `activation`;
+        `${header.layers.join("-")}, ${header.activation || "?"} activation`;
     byId("empty").hidden = true;
     byId("viewer").hidden = false;
 
     page.network = new NetworkView(byId("network"), header.layers);
+    page.recurrent = header.recurrent === undefined ? null :
+        new RecurrentView(byId("recurrent"), header.layers[header.recurrent]);
+    byId("recurrent-box").hidden = !page.recurrent;
+    byId("accuracy-block").hidden = !file.hasAccuracy;
+    byId("accuracy-readout").hidden = !file.hasAccuracy;
     page.outputs = header.inputs
         ? new OutputsTable(byId("outputs"), header.inputs, header.targets)
         : null;
@@ -136,6 +141,37 @@ function openFile(name, file) {
     drawCharts();
     fillDataTable();
     show(0);
+}
+
+/*
+ * Fill the table that lists the recurrent weights as text.
+ *
+ * Purpose: the grid's data in a form that screen readers and copy-paste can
+ * use.
+ *
+ * Parameters:
+ *   matrix - recurrent weights of the current snapshot, matrix[i][j] from
+ *            neuron i to neuron j
+ */
+function fillRecurrentTable(matrix) {
+    const table = byId("recurrent-table");
+
+    clearElement(table);
+    const addHeader = (row, text) => {
+        row.appendChild(document.createElement("th")).textContent = text;
+    };
+
+    const head = table.createTHead().insertRow();
+    addHeader(head, "from \\ to");
+    matrix.forEach((_, j) => addHeader(head, j + 1));
+    const body = table.createTBody();
+    matrix.forEach((row, i) => {
+        const tr = body.insertRow();
+        addHeader(tr, i + 1);
+        row.forEach((weight) => {
+            tr.insertCell().textContent = formatNumber(weight);
+        });
+    });
 }
 
 /*
@@ -153,6 +189,10 @@ function show(index) {
     const snapshot = snapshots[page.index];
 
     page.network.update(snapshot, page.file.maxWeight, page.file.maxBias);
+    if (page.recurrent) {
+        page.recurrent.update(snapshot.recurrent, page.file.maxRecurrent);
+        fillRecurrentTable(snapshot.recurrent);
+    }
     page.lossChart.setCursor(page.index);
     page.accuracyChart.setCursor(page.index);
     if (page.outputs && snapshot.outputs)
@@ -215,21 +255,23 @@ async function loadFile(file) {
 }
 
 /*
- * Show a tooltip with the weight or bias under the pointer.
+ * Show a tooltip with the weight under the pointer on a grid or diagram.
  *
- * Purpose: the diagram shows strength by width and shade; this gives the
+ * Purpose: both pictures show strength by shade or width; this gives the
  * exact number.
  *
  * Parameters:
- *   event - pointer event over the network diagram
+ *   event  - pointer event over the picture
+ *   svgId  - id of the picture
+ *   tipId  - id of its tooltip
  */
-function showNetworkTip(event) {
-    const tip = byId("network-tip");
+function showTip(event, svgId, tipId) {
+    const tip = byId(tipId);
     const text = event.target.getAttribute("data-tip");
 
     tip.hidden = !text;
     if (text) {
-        const box = byId("network").getBoundingClientRect();
+        const box = byId(svgId).getBoundingClientRect();
         tip.textContent = text;
         tip.style.left = `${event.clientX - box.left + 12}px`;
         tip.style.top = `${event.clientY - box.top + 12}px`;
@@ -312,9 +354,13 @@ function start() {
             play();
     });
     byId("log-scale").addEventListener("change", drawCharts);
-    byId("network").addEventListener("pointermove", showNetworkTip);
-    byId("network").addEventListener("pointerleave",
-                                     () => { byId("network-tip").hidden = true; });
+    for (const [svgId, tipId] of [["network", "network-tip"],
+                                  ["recurrent", "recurrent-tip"]]) {
+        byId(svgId).addEventListener(
+            "pointermove", (e) => showTip(e, svgId, tipId));
+        byId(svgId).addEventListener(
+            "pointerleave", () => { byId(tipId).hidden = true; });
+    }
     document.addEventListener("keydown", handleKey);
 
     document.addEventListener("dragover", (e) => e.preventDefault());

@@ -13,15 +13,19 @@
  *
  * The learned parameters and predictions are saved in ../results (see
  * ../common/results.h). --predict runs the model on new data, and --load uses
- * saved parameters instead of training.
+ * saved parameters instead of training. With --history FILE, training is also
+ * recorded for the viewer in ../viewer (see ../common/history.h);
+ * --history-every N sets the interval in epochs.
  *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra perceptron.c ../common/logic.c \
- *         ../common/results.c -o perceptron -lm
+ *         ../common/results.c ../common/cli.c ../common/history.c \
+ *         -o perceptron -lm
  *
  * Run:
  *     ./perceptron
  *     ./perceptron --logic ../data/or.csv --predict ../data/or_test.csv
+ *     ./perceptron --history ../results/perceptron_history.jsonl
  *     ./perceptron --load ../results/perceptron_c_or_params.txt \
  *         --predict ../data/or_test.csv
  */
@@ -30,12 +34,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../common/cli.h"
+#include "../common/history.h"
 #include "../common/logic.h"
 #include "../common/results.h"
 
 #define INPUT_SIZE LOGIC_INPUTS
 #define LEARNING_RATE 0.1
 #define MAX_EPOCHS 1000
+/* Training usually stops within a few epochs, so every epoch is recorded. */
+#define DEFAULT_HISTORY_EVERY 1
 
 typedef struct {
     double weights[INPUT_SIZE];
@@ -94,18 +102,67 @@ static int predict(const Perceptron *p, const double *x)
 }
 
 /*
+ * Write a snapshot of the perceptron to the history file, if one is due.
+ *
+ * Purpose: let the viewer replay training. The perceptron has no smooth
+ * loss, so the loss is the mean squared error of its 0/1 answers, which is
+ * the fraction of rows it gets wrong.
+ *
+ * Parameters:
+ *   history - history to write to, possibly disabled
+ *   p       - perceptron to record
+ *   epoch   - number of epochs trained so far
+ *   epochs  - epoch after which training ends; MAX_EPOCHS unless training
+ *             stopped early, so the last epoch is always recorded
+ *   table   - truth table being learned
+ */
+static void record_history(const History *history, const Perceptron *p,
+                           int epoch, int epochs, const LogicTable *table)
+{
+    FILE *file = history->file;
+    double outputs[LOGIC_MAX_ROWS];
+    int wrong = 0;
+
+    if (!history_wanted(history, epoch, epochs))
+        return;
+
+    for (int s = 0; s < table->count; s++) {
+        outputs[s] = predict(p, table->inputs[s]);
+        wrong += outputs[s] != table->targets[s];
+    }
+
+    history_begin_snapshot(history, epoch, (double)wrong / table->count,
+                           1.0 - (double)wrong / table->count);
+    /* One layer: INPUT_SIZE rows of one weight each. */
+    history_write_transpose(file, p->weights, 1, INPUT_SIZE, INPUT_SIZE);
+    fputs("],\"biases\":[[", file);
+    history_write_number(file, p->bias);
+    fputs("]],\"outputs\":", file);
+    history_write_numbers(file, outputs, table->count);
+    fputs("}\n", file);
+}
+
+/*
  * Apply the perceptron learning rule.
  *
  * Purpose: adjust weights until every row is classified correctly or
  * MAX_EPOCHS is reached.
  *
  * Parameters:
- *   p     - perceptron to train
- *   table - truth table to learn
+ *   p       - perceptron to train
+ *   table   - truth table to learn
+ *   history - where to record training, possibly disabled
  */
-static void train(Perceptron *p, const LogicTable *table)
+static void train(Perceptron *p, const LogicTable *table, History *history)
 {
+    static const int layers[] = {INPUT_SIZE, 1};
+    HistoryRows rows = {table->count, 1, &table->inputs[0][0],
+                        table->targets};
     int epoch;
+
+    history_write_header(history, "perceptron", "logic", "step", MAX_EPOCHS,
+                         layers, 2, 0, &rows);
+    record_history(history, p, 0, MAX_EPOCHS, table);
 
     for (epoch = 1; epoch <= MAX_EPOCHS; epoch++) {
         int total_errors = 0;
@@ -124,9 +181,11 @@ static void train(Perceptron *p, const LogicTable *table)
 
         /* Stop if all samples are classified correctly. */
         if (total_errors == 0) {
+            record_history(history, p, epoch, epoch, table);
             printf("Training completed at epoch %d\n", epoch);
             break;
         }
+        record_history(history, p, epoch, MAX_EPOCHS, table);
     }
 
     if (epoch > MAX_EPOCHS)
@@ -266,10 +325,16 @@ static void save_predictions(const Perceptron *p, const LogicSamples *samples,
  * Parameters:
  *   p          - perceptron to train
  *   logic_path - truth table file, or NULL for the built-in AND gate
+ *   history_path  - file to record training in, or NULL for none
+ *   history_every - epochs between snapshots, or 0 for the default
  *   run        - receives the name of the run, RESULTS_PATH_SIZE bytes
  */
-static void run_training(Perceptron *p, const char *logic_path, char *run)
+static void run_training(Perceptron *p, const char *logic_path,
+                         const char *history_path, int history_every,
+                         char *run)
 {
+    History history = {0};
+
     /* Built-in training data: the AND logic gate */
     LogicTable table = {
         4,
@@ -279,7 +344,11 @@ static void run_training(Perceptron *p, const char *logic_path, char *run)
     if (logic_path)
         logic_load(&table, logic_path);
 
-    train(p, &table);
+    if (history_path)
+        history_open(&history, history_path,
+                     history_every ? history_every : DEFAULT_HISTORY_EVERY);
+    train(p, &table, &history);
+    history_close(&history);
     evaluate(p, &table);
 
     printf("\nIndividual predictions:\n");
@@ -312,6 +381,8 @@ int main(int argc, char **argv)
     const char *logic_path = NULL;
     const char *load_path = NULL;
     const char *predict_path = NULL;
+    const char *history_path = NULL;
+    int history_every = 0;
 
     for (int a = 1; a < argc; a += 2) {
         const char *name = argv[a];
@@ -319,6 +390,10 @@ int main(int argc, char **argv)
 
         if (value && strcmp(name, "--logic") == 0) {
             logic_path = value;
+        } else if (value && strcmp(name, "--history") == 0) {
+            history_path = value;
+        } else if (value && strcmp(name, "--history-every") == 0) {
+            history_every = (int)cli_number(name, value, 1, 1000000);
         } else if (value && strcmp(name, "--load") == 0) {
             load_path = value;
         } else if (value && strcmp(name, "--predict") == 0) {
@@ -326,12 +401,17 @@ int main(int argc, char **argv)
         } else {
             fprintf(stderr,
                     "Usage: %s [--logic FILE.csv] [--predict FILE.csv]\n"
+                    "          [--history FILE.jsonl [--history-every N]]\n"
                     "       %s --load PARAMS --predict FILE.csv\n",
                     argv[0], argv[0]);
             return EXIT_FAILURE;
         }
     }
-    if (load_path && (logic_path || !predict_path)) {
+    if (history_every && !history_path) {
+        fprintf(stderr, "--history-every needs --history\n");
+        return EXIT_FAILURE;
+    }
+    if (load_path && (logic_path || history_path || !predict_path)) {
         fprintf(stderr, "Use --load together with --predict only\n");
         return EXIT_FAILURE;
     }
@@ -343,7 +423,7 @@ int main(int argc, char **argv)
         load_params(&p, load_path);
         results_loaded_run_name(run, load_path);
     } else {
-        run_training(&p, logic_path, run);
+        run_training(&p, logic_path, history_path, history_every, run);
     }
 
     if (predict_path) {

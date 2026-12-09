@@ -16,15 +16,19 @@
  *
  * The learned parameters and test predictions are saved in ../results (see
  * ../common/results.h). --predict runs the model on a new series, and --load
- * uses saved parameters instead of training.
+ * uses saved parameters instead of training. With --history FILE, training is
+ * also recorded for the viewer in ../viewer (see ../common/history.h);
+ * --history-every N sets the interval in epochs.
  *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra rnn_numpy.c ../common/timeseries.c \
- *         ../common/results.c ../common/cli.c -o rnn_numpy -lm
+ *         ../common/results.c ../common/cli.c ../common/history.c \
+ *         -o rnn_numpy -lm
  *
  * Run:
  *     ./rnn_numpy
  *     ./rnn_numpy --data ../data/timeseries.csv --train-ratio 0.9 --epochs 10
+ *     ./rnn_numpy --history ../results/rnn_history.jsonl
  *     ./rnn_numpy --csv predictions.csv    (also save them to a chosen file)
  *     ./rnn_numpy --load ../results/rnn_c_synthetic_params.txt \
  *         --predict ../data/timeseries.csv
@@ -37,6 +41,7 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/history.h"
 #include "../common/results.h"
 #include "../common/timeseries.h"
 
@@ -48,6 +53,8 @@
 #define HIDDEN 24
 #define LEARNING_RATE 0.005
 #define CLIP_NORM 1.0
+/* Every epoch is recorded: a run has few epochs. */
+#define DEFAULT_HISTORY_EVERY 1
 
 /* Input and output are single values. All parameters live in one array so
  * that clipping and the update are simple loops. */
@@ -305,18 +312,67 @@ static void shuffle(int *values, int count)
 }
 
 /*
+ * Write a snapshot of the network to the history file, if one is due.
+ *
+ * Purpose: let the viewer replay training. The loss is the mean squared
+ * error over all training windows with the weights being saved. There is no
+ * accuracy, because the task is regression.
+ *
+ * Parameters:
+ *   history - history to write to, possibly disabled
+ *   rnn     - network to record
+ *   epoch   - number of epochs trained so far
+ *   epochs  - number of epochs the run will train
+ *   series  - normalized series
+ *   split   - index of the first test value, greater than WINDOW
+ */
+static void record_history(const History *history, RNN *rnn, int epoch,
+                           int epochs, const double *series, int split)
+{
+    FILE *file = history->file;
+    const double *p = rnn->params;
+    int window_count = split - WINDOW;
+    double total = 0.0;
+
+    if (!history_wanted(history, epoch, epochs))
+        return;
+
+    for (int i = 0; i < window_count; i++) {
+        rnn_forward(rnn, series + i);
+        total += rnn_loss(rnn, series + i + 1);
+    }
+
+    history_begin_snapshot(history, epoch, total / window_count, NAN);
+    /* The viewer wants weights[l][i][j] from neuron i to neuron j. */
+    history_write_matrix(file, W_XH(p), 1, HIDDEN, HIDDEN);
+    fputc(',', file);
+    history_write_transpose(file, W_HY(p), 1, HIDDEN, HIDDEN);
+    fputs("],\"biases\":[", file);
+    history_write_numbers(file, B_H(p), HIDDEN);
+    fputc(',', file);
+    history_write_numbers(file, B_Y(p), 1);
+    fputs("],\"recurrent\":", file);
+    history_write_transpose(file, W_HH(p), HIDDEN, HIDDEN, HIDDEN);
+    fputs("}\n", file);
+}
+
+/*
  * Train on all windows of the training part.
  *
  * Purpose: fit the network and print the loss per epoch.
  *
  * Parameters:
- *   rnn    - the network
- *   series - normalized series
- *   split  - index of the first test value, greater than WINDOW
- *   epochs - passes over the windows
+ *   rnn     - the network
+ *   series  - normalized series
+ *   split   - index of the first test value, greater than WINDOW
+ *   epochs  - passes over the windows
+ *   history - where to record training, possibly disabled
  */
-static void train(RNN *rnn, const double *series, int split, int epochs)
+static void train(RNN *rnn, const double *series, int split, int epochs,
+                  History *history)
 {
+    static const int layers[] = {1, HIDDEN, 1};
+
     int window_count = split - WINDOW;
     int *order = malloc((size_t)window_count * sizeof(int));
 
@@ -325,6 +381,10 @@ static void train(RNN *rnn, const double *series, int split, int epochs)
         exit(EXIT_FAILURE);
     }
     srand(42);
+
+    history_write_header(history, "rnn", "series", "tanh", epochs, layers, 3,
+                         1, NULL);
+    record_history(history, rnn, 0, epochs, series, split);
 
     for (int epoch = 1; epoch <= epochs; epoch++) {
         double total = 0.0;
@@ -342,7 +402,9 @@ static void train(RNN *rnn, const double *series, int split, int epochs)
 
         printf("Epoch %02d/%d - mean training loss: %.6f\n",
                epoch, epochs, total / window_count);
+        record_history(history, rnn, epoch, epochs, series, split);
     }
+    history_close(history);
     free(order);
 }
 
@@ -577,6 +639,8 @@ static int gradient_check(RNN *rnn, const double *series)
  *   train_ratio - fraction used for training
  *   epochs      - passes over the training windows
  *   csv_path    - extra file for the test predictions, or NULL
+ *   history_path  - file to record training in, or NULL for none
+ *   history_every - epochs between snapshots, or 0 for the default
  *   check_only  - 1 to check gradients instead of training
  *   run         - receives the name of the run, RESULTS_PATH_SIZE bytes
  *
@@ -584,8 +648,10 @@ static int gradient_check(RNN *rnn, const double *series)
  */
 static int run_training(RNN *rnn, Scaler *scaler, const char *data_path,
                         double train_ratio, int epochs, const char *csv_path,
+                        const char *history_path, int history_every,
                         int check_only, char *run)
 {
+    History history = {0};
     int count;
     double *series = data_path ? timeseries_load(data_path, &count)
                                : make_synthetic_series(&count);
@@ -612,7 +678,11 @@ static int run_training(RNN *rnn, Scaler *scaler, const char *data_path,
     } else {
         char path[RESULTS_PATH_SIZE];
 
-        train(rnn, series, split, epochs);
+        if (history_path)
+            history_open(&history, history_path,
+                         history_every ? history_every
+                                       : DEFAULT_HISTORY_EVERY);
+        train(rnn, series, split, epochs, &history);
         passed = evaluate(rnn, series, split, count, scaler, csv_path);
 
         results_run_name(run, "rnn", data_path ? data_path : "synthetic");
@@ -643,6 +713,8 @@ int main(int argc, char **argv)
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int epochs = DEFAULT_EPOCHS;
     int check_only = 0;
+    const char *history_path = NULL;
+    int history_every = 0;
     const char *load_path = NULL;
     const char *predict_path = NULL;
     int training_option = 0;
@@ -665,6 +737,10 @@ int main(int argc, char **argv)
             check_only = 1;
         } else if (strcmp(name, "--csv") == 0 && has_value) {
             csv_path = argv[++a];
+        } else if (strcmp(name, "--history") == 0 && has_value) {
+            history_path = argv[++a];
+        } else if (strcmp(name, "--history-every") == 0 && has_value) {
+            history_every = (int)cli_number(name, argv[++a], 1, 1000000);
         } else if (strcmp(name, "--data") == 0 && has_value) {
             data_path = argv[++a];
         } else if (strcmp(name, "--train-ratio") == 0 && has_value) {
@@ -675,6 +751,7 @@ int main(int argc, char **argv)
             fprintf(stderr,
                     "Usage: %s [--data FILE.csv] [--train-ratio X]\n"
                     "          [--epochs N] [--csv FILE] [--grad-check]\n"
+                    "          [--history FILE.jsonl [--history-every N]]\n"
                     "          [--predict FILE.csv]\n"
                     "       %s --load PARAMS --predict FILE.csv\n",
                     argv[0], argv[0]);
@@ -683,6 +760,15 @@ int main(int argc, char **argv)
     }
     if (load_path && (training_option || !predict_path)) {
         fprintf(stderr, "Use --load together with --predict only\n");
+        return EXIT_FAILURE;
+    }
+    if (history_every && !history_path) {
+        fprintf(stderr, "--history-every needs --history\n");
+        return EXIT_FAILURE;
+    }
+    if (check_only && history_path) {
+        fprintf(stderr, "--grad-check does not train, so it cannot record "
+                "a history\n");
         return EXIT_FAILURE;
     }
     if (check_only && predict_path) {
@@ -698,7 +784,8 @@ int main(int argc, char **argv)
         load_params(&rnn, &scaler, load_path);
         results_loaded_run_name(run, load_path);
     } else if (!run_training(&rnn, &scaler, data_path, train_ratio, epochs,
-                             csv_path, check_only, run)) {
+                             csv_path, history_path, history_every, check_only,
+                             run)) {
         return EXIT_FAILURE;
     }
 

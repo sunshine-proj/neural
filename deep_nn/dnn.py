@@ -15,13 +15,15 @@ common/timeseries.py for the file format.
 The learned parameters and predictions are saved in the results folder (see
 common/results.py). --predict runs the model on new data (a truth table or a
 time series, matching what it learned), and --load uses saved parameters
-instead of training.
+instead of training. With --history FILE, training is also recorded for the
+viewer (see common/history.py); --history-every N sets the interval in epochs.
 
 Run:
     python dnn.py
     python dnn.py --seed 7
     python dnn.py --logic ../data/or.csv
     python dnn.py --data ../data/timeseries.csv --window 10 --epochs 30
+    python dnn.py --history ../results/dnn_history.jsonl
     python dnn.py --load ../results/dnn_py_timeseries_params.txt \\
         --predict ../data/timeseries.csv
 """
@@ -36,10 +38,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    add_history_options,
     add_model_options,
+    check_history_options,
     check_load_options,
     positive_int,
 )
+from common.history import History  # noqa: E402
 from common.logic import (  # noqa: E402
     load_logic,
     load_new_samples,
@@ -57,11 +62,31 @@ DEFAULT_SERIES_EPOCHS = 30
 DEFAULT_TRAIN_RATIO = 0.9
 SERIES_BATCH_SIZE = 32
 SERIES_LEARNING_RATE = 0.05
+LOGIC_EPOCHS = 10000
+DEFAULT_LOGIC_HISTORY_EVERY = 100
+DEFAULT_SERIES_HISTORY_EVERY = 1
 
 # Classes of the time-series task; the first two are output indices.
 RISE, FALL, FLAT = 0, 1, 2
 CLASS_NAMES = ("rise", "fall", "flat")
 HIDDEN_SIZES = [4, 6, 4]
+
+
+def history_rows(values):
+    """
+    Arrange per-sample values for a history file.
+
+    Purpose: the file holds one entry per sample: a plain number for a network
+    with one output, a list of numbers for a network with several.
+
+    Args:
+        values: shape (outputs, samples)
+
+    Returns:
+        A list with one entry per sample.
+    """
+
+    return values.ravel() if len(values) == 1 else values.T
 
 
 class DeepNeuralNetwork:
@@ -293,7 +318,43 @@ class DeepNeuralNetwork:
     # Training
     # -----------------------------------------
 
-    def train(self, X, Y, epochs=10000, batch_size=4, report_every=500):
+    def record_history(self, history, epoch, epochs, X, Y,
+                       list_outputs=False):
+        """
+        Write a snapshot of the network to the history file, if one is due.
+
+        Purpose: let the viewer replay training. The loss and accuracy are
+        measured on the training samples with the weights being saved.
+
+        Args:
+            history: History to write to; may be disabled
+            epoch: number of epochs trained so far
+            epochs: number of epochs the run will train
+            X: training inputs, shape (features, samples)
+            Y: training targets, shape (outputs, samples)
+            list_outputs: also save the output for every sample (used for
+                truth tables, which have few rows)
+        """
+
+        if not history.wanted(epoch, epochs):
+            return
+
+        predictions = self.predict(X)
+        record = {
+            "epoch": epoch,
+            "loss": self.calculate_loss(predictions, Y),
+            "accuracy": self.evaluate(X, Y),
+            # The viewer wants weights[l][i][j] from neuron i to neuron j,
+            # which is the transpose of W.
+            "weights": [W.T for W in self.weights],
+            "biases": [B.ravel() for B in self.biases],
+        }
+        if list_outputs:
+            record["outputs"] = history_rows(predictions)
+        history.write(record)
+
+    def train(self, X, Y, epochs=LOGIC_EPOCHS, batch_size=4,
+              report_every=500, history=None, list_outputs=False):
         """
         Mini-batch training with progress output.
 
@@ -305,8 +366,12 @@ class DeepNeuralNetwork:
             epochs: passes over the data
             batch_size: samples per update
             report_every: print the loss every this many epochs
+            history: History to record training in, or None
+            list_outputs: save every sample's output in the history
         """
 
+        history = history or History()
+        self.record_history(history, 0, epochs, X, Y, list_outputs)
         samples = X.shape[1]
 
         for epoch in range(epochs):
@@ -337,6 +402,9 @@ class DeepNeuralNetwork:
 
                 # Gradient descent
                 self.update_parameters(dW, dB)
+
+            self.record_history(history, epoch + 1, epochs, X, Y,
+                                list_outputs)
 
             # Display training progress
             if epoch % report_every == 0:
@@ -406,7 +474,7 @@ class DeepNeuralNetwork:
 # XOR EXAMPLE
 # =================================================
 
-def run_logic(logic_path):
+def run_logic(logic_path, history_path, history_every):
     """
     Train on logic data and print the predictions.
 
@@ -414,6 +482,8 @@ def run_logic(logic_path):
 
     Args:
         logic_path: truth table file, or None
+        history_path: file to record training in, or None
+        history_every: epochs between snapshots
 
     Returns:
         (network, run name).
@@ -443,12 +513,21 @@ def run_logic(logic_path):
 
     # Train network
 
+    history = History(history_path, history_every)
+    history.write_header(
+        network="dnn", language="py", task="logic", activation="relu",
+        epochs=LOGIC_EPOCHS, layers=network.layer_sizes,
+        inputs=X.T, targets=history_rows(Y),
+    )
     network.train(
         X,
         Y,
-        epochs=10000,
-        batch_size=4
+        epochs=LOGIC_EPOCHS,
+        batch_size=4,
+        history=history,
+        list_outputs=True
     )
+    history.close()
 
     # Evaluate network
 
@@ -534,13 +613,22 @@ def run_series(args):
         layer_sizes=[args.window, 4, 6, 4, 2],
         learning_rate=SERIES_LEARNING_RATE
     )
+    history = History(
+        args.history, args.history_every or DEFAULT_SERIES_HISTORY_EVERY
+    )
+    history.write_header(
+        network="dnn", language="py", task="series", activation="relu",
+        epochs=args.epochs, layers=network.layer_sizes,
+    )
     network.train(
         X[:, :train_count],
         Y[:, :train_count],
         epochs=args.epochs,
         batch_size=SERIES_BATCH_SIZE,
-        report_every=5
+        report_every=5,
+        history=history
     )
+    history.close()
 
     actual = to_classes(Y[:, train_count:])
     predicted = to_classes(network.predict(X[:, train_count:]))
@@ -751,9 +839,11 @@ def parse_arguments():
     parser.add_argument("--window", type=positive_int)
     parser.add_argument("--epochs", type=positive_int)
     parser.add_argument("--train-ratio", type=float)
+    add_history_options(parser)
     add_model_options(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
+    check_history_options(parser, args)
 
     series_options = (args.window, args.epochs, args.train_ratio)
     if not args.data and any(value is not None for value in series_options):
@@ -785,7 +875,10 @@ def main():
     elif args.data:
         network, run, series = run_series(args)
     else:
-        network, run = run_logic(args.logic)
+        network, run = run_logic(
+            args.logic, args.history,
+            args.history_every or DEFAULT_LOGIC_HISTORY_EVERY
+        )
 
     if args.predict:
         run_prediction(network, series, args.predict, run)
