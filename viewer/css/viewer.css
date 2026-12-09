@@ -110,6 +110,7 @@ main { padding: 20px; }
     align-items: start;
 }
 .layout[hidden] { display: none; }
+.legend[hidden] { display: none; }
 
 .panel {
     padding: 14px 16px;

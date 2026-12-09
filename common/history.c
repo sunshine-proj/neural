@@ -69,12 +69,24 @@ void history_write_header(const History *history,
         return;
     fprintf(file, "{\"format\":\"%s\",\"version\":%d,\"network\":\"%s\","
             "\"language\":\"c\",\"task\":\"%s\",\"activation\":\"%s\","
-            "\"epochs\":%d,\"layers\":[",
+            "\"epochs\":%d",
             HISTORY_FORMAT, HISTORY_VERSION, header->network, header->task,
             header->activation, header->epochs);
-    for (int l = 0; l < header->layer_count; l++)
-        fprintf(file, l ? ",%d" : "%d", header->layers[l]);
-    fputc(']', file);
+    if (header->layer_count > 0) {
+        fputs(",\"layers\":[", file);
+        for (int l = 0; l < header->layer_count; l++)
+            fprintf(file, l ? ",%d" : "%d", header->layers[l]);
+        fputc(']', file);
+    }
+    if (header->convolutions) {
+        fputs(",\"convolutions\":[", file);
+        for (int k = 0; k < header->convolution_count; k++)
+            fprintf(file, "%s{\"channels\":%d,\"filters\":%d,\"size\":%d}",
+                    k ? "," : "", header->convolutions[k].channels,
+                    header->convolutions[k].filters,
+                    header->convolutions[k].size);
+        fputc(']', file);
+    }
     if (header->recurrent > 0)
         fprintf(file, ",\"recurrent\":%d", header->recurrent);
     if (header->gates) {
@@ -102,7 +114,8 @@ void history_write_header(const History *history,
  *
  * Purpose: write the fields every snapshot has, up to the opening bracket of
  * the weights. The network then writes the weights, closes that list and
- * writes the biases, as described in ../AGENTS.md.
+ * writes the biases, as described in ../AGENTS.md. An image network, which
+ * has no weights list, calls history_begin_fields instead.
  *
  * Parameters:
  *   history  - open history
@@ -114,11 +127,30 @@ void history_write_header(const History *history,
 void history_begin_snapshot(const History *history, int epoch, double loss,
                             double accuracy)
 {
+    history_begin_fields(history, epoch, loss, accuracy);
+    fputs(",\"weights\":[", history->file);
+}
+
+/*
+ * Start a snapshot line and write the fields every snapshot has.
+ *
+ * Purpose: the part of history_begin_snapshot that does not depend on the
+ * kind of network. The line stays open; the caller writes the remaining
+ * fields, each starting with a comma, and the closing brace.
+ *
+ * Parameters:
+ *   history  - open history
+ *   epoch    - number of epochs trained so far
+ *   loss     - loss on the training data, NaN or infinite becomes null
+ *   accuracy - fraction classified correctly, or NaN to leave the field out
+ */
+void history_begin_fields(const History *history, int epoch, double loss,
+                          double accuracy)
+{
     fprintf(history->file, "{\"epoch\":%d,\"loss\":", epoch);
     history_write_number(history->file, loss);
     if (!isnan(accuracy))
         fprintf(history->file, ",\"accuracy\":%.6f", accuracy);
-    fputs(",\"weights\":[", history->file);
 }
 
 /*

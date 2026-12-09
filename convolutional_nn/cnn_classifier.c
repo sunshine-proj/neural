@@ -22,13 +22,18 @@
  *
  * Build, PPM (P6) images only, no dependencies:
  *     gcc -std=c99 -O3 -march=native -Wall -Wextra cnn_classifier.c \
- *         ../common/results.c -o cnn_classifier -lm
+ *         ../common/results.c ../common/history.c ../common/logic.c \
+ *         -o cnn_classifier -lm
  *
  * Build with JPG, PNG and BMP support: put stb_image.h
  * (https://github.com/nothings/stb) next to this file and add -DUSE_STB.
  *
  * Train:
  *     ./cnn_classifier --data-dir ./dataset --epochs 15
+ *
+ * Record the filters and the loss for the viewer in ../viewer (the dense
+ * layers are too large to record):
+ *     ./cnn_classifier --data-dir ./dataset --history ../results/cnn.jsonl
  *
  * Classify new images with saved parameters:
  *     ./cnn_classifier --load ../results/cnn_c_dataset_params.bin \
@@ -48,6 +53,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+#include "../common/history.h"
 #include "../common/results.h"
 
 #ifdef USE_STB
@@ -55,6 +61,8 @@
 #include "stb_image.h"
 #endif
 
+#define KERNEL_SIZE 3
+#define KERNEL_AREA (KERNEL_SIZE * KERNEL_SIZE)
 #define SIZE 32
 #define CHANNELS 3
 #define C1 16
@@ -950,8 +958,110 @@ static void predict(const char *input, const char *model_path,
     free(report.net);
 }
 
+/* Loss and accuracy of one epoch on the training and validation images. */
+typedef struct {
+    double train_loss, train_accuracy;
+    double validation_loss, validation_accuracy;
+} Scores;
+
+/* The two convolution layers, as the history header describes them. */
+static const HistoryConvolution CONVOLUTIONS[] = {
+    { CHANNELS, C1, KERNEL_SIZE },
+    { C1, C2, KERNEL_SIZE },
+};
+#define CONVOLUTION_COUNT 2
+
+/* Aim for about this many snapshots when --history-every is not given. */
+#define HISTORY_SNAPSHOTS 50
+
+/*
+ * Write the filters of one convolution layer as a history snapshot field.
+ *
+ * Purpose: the viewer draws each filter as a column of weights. Row i of the
+ * written matrix is one input value of a filter (an input channel and a
+ * position in the 3 x 3 window), column j is filter j, so it reads like the
+ * weights of a dense layer.
+ *
+ * Parameters:
+ *   file    - history file, positioned inside the snapshot line
+ *   weights - [filter][channel][row][column] values of the layer
+ *   biases  - one bias per filter
+ *   filters - number of filters
+ *   inputs  - values per filter: channels x KERNEL_AREA
+ */
+static void write_filters(FILE *file, const float *weights,
+                          const float *biases, int filters, int inputs)
+{
+    fputs("{\"weights\":[", file);
+    for (int i = 0; i < inputs; i++) {
+        fputs(i ? ",[" : "[", file);
+        for (int j = 0; j < filters; j++) {
+            if (j > 0)
+                fputc(',', file);
+            history_write_number(file, weights[j * inputs + i]);
+        }
+        fputc(']', file);
+    }
+    fputs("],\"biases\":[", file);
+    for (int j = 0; j < filters; j++) {
+        if (j > 0)
+            fputc(',', file);
+        history_write_number(file, biases[j]);
+    }
+    fputs("]}", file);
+}
+
+/*
+ * Write one snapshot of the training to the history file.
+ *
+ * Purpose: record the filters and the scores after an epoch. The dense
+ * layers hold 131 thousand weights, too many for a file the browser opens,
+ * so only the convolution filters are recorded.
+ *
+ * Parameters:
+ *   history - history file; nothing is written if it is disabled
+ *   net     - network with the current parameters
+ *   epoch   - epochs trained so far, 0 before training
+ *   scores  - loss and accuracy of that epoch
+ */
+static void record_history(const History *history, const CNN *net, int epoch,
+                           const Scores *scores)
+{
+    FILE *file = history->file;
+
+    if (!file)
+        return;
+    history_begin_fields(history, epoch, scores->train_loss,
+                         scores->train_accuracy);
+    fputs(",\"validation_loss\":", file);
+    history_write_number(file, scores->validation_loss);
+    fprintf(file, ",\"validation_accuracy\":%.6f,\"convolutions\":[",
+            scores->validation_accuracy);
+    write_filters(file, net->params + W1, net->params + B1, C1,
+                  CHANNELS * KERNEL_AREA);
+    fputc(',', file);
+    write_filters(file, net->params + W2, net->params + B2, C2,
+                  C1 * KERNEL_AREA);
+    fputs("]}\n", file);
+}
+
+/*
+ * Train the network and save the parameters of the best epoch.
+ *
+ * Purpose: the --data-dir mode.
+ *
+ * Parameters:
+ *   data_dir      - folder with train/ and validation/ class folders
+ *   epochs        - number of passes over the training images
+ *   batch_size    - images per parameter update
+ *   learning_rate - Adam step size
+ *   output        - file for the best model
+ *   history_path  - history file for the viewer, or NULL for none
+ *   history_every - snapshot interval in epochs, 0 to choose one
+ */
 static void train(const char *data_dir, int epochs, int batch_size,
-                  double learning_rate, const char *output)
+                  double learning_rate, const char *output,
+                  const char *history_path, int history_every)
 {
     char train_dir[PATH_LENGTH], validation_dir[PATH_LENGTH];
     Dataset training, validation;
@@ -978,13 +1088,31 @@ static void train(const char *data_dir, int epochs, int batch_size,
     CNN *net = cnn_create();
     int *order = xrealloc(NULL, training.count * sizeof(int));
     double best_accuracy = -1.0;
+    History history = {0};
+    Scores scores;
+
+    /* Opened only now, so a bad dataset does not leave an empty file. */
+    if (history_path) {
+        history_open(&history, history_path, history_every > 0
+                     ? history_every
+                     : (epochs + HISTORY_SNAPSHOTS - 1) / HISTORY_SNAPSHOTS);
+        history_write_header(&history, &(HistoryHeader){
+            .network = "cnn", .task = "images", .activation = "relu",
+            .epochs = epochs, .convolutions = CONVOLUTIONS,
+            .convolution_count = CONVOLUTION_COUNT});
+
+        /* Epoch 0: how the untrained network scores. */
+        run_epoch(net, &training, NULL, batch_size, learning_rate,
+                  &scores.train_loss, &scores.train_accuracy);
+        run_epoch(net, &validation, NULL, batch_size, learning_rate,
+                  &scores.validation_loss, &scores.validation_accuracy);
+        record_history(&history, net, 0, &scores);
+    }
 
     for (int i = 0; i < training.count; i++)
         order[i] = i;
 
     for (int epoch = 1; epoch <= epochs; epoch++) {
-        double train_loss, train_accuracy, val_loss, val_accuracy;
-
         for (int i = training.count - 1; i > 0; i--) {
             int j = rand() % (i + 1);
             int tmp = order[i];
@@ -993,14 +1121,21 @@ static void train(const char *data_dir, int epochs, int batch_size,
         }
 
         run_epoch(net, &training, order, batch_size, learning_rate,
-                  &train_loss, &train_accuracy);
+                  &scores.train_loss, &scores.train_accuracy);
         run_epoch(net, &validation, NULL, batch_size, learning_rate,
-                  &val_loss, &val_accuracy);
+                  &scores.validation_loss, &scores.validation_accuracy);
+        double train_loss = scores.train_loss;
+        double train_accuracy = scores.train_accuracy;
+        double val_loss = scores.validation_loss;
+        double val_accuracy = scores.validation_accuracy;
 
         printf("Epoch %02d/%d | train loss: %.4f | train accuracy: %.1f%% | "
                "validation loss: %.4f | validation accuracy: %.1f%%\n",
                epoch, epochs, train_loss, 100.0 * train_accuracy,
                val_loss, 100.0 * val_accuracy);
+
+        if (history_wanted(&history, epoch, epochs))
+            record_history(&history, net, epoch, &scores);
 
         if (val_accuracy > best_accuracy) {
             best_accuracy = val_accuracy;
@@ -1013,6 +1148,7 @@ static void train(const char *data_dir, int epochs, int batch_size,
     printf("Best validation accuracy: %.1f%%\n", 100.0 * best_accuracy);
     printf("Training complete.\n");
 
+    history_close(&history);
     free(order);
     free(net);
     free_dataset(&training);
@@ -1024,6 +1160,7 @@ static void usage(const char *program)
     fprintf(stderr,
             "Usage: %s --data-dir DIR [--epochs N] [--batch-size N]\n"
             "          [--learning-rate X] [--output FILE]\n"
+            "          [--history FILE] [--history-every N]\n"
             "          [--predict IMAGE|DIR]\n"
             "       %s --load FILE --predict IMAGE|DIR\n",
             program, program);
@@ -1055,8 +1192,8 @@ static double parse_number(const char *program, const char *text,
 int main(int argc, char **argv)
 {
     const char *data_dir = NULL, *input = NULL;
-    const char *output = NULL, *load_path = NULL;
-    int epochs = 15, batch_size = 32;
+    const char *output = NULL, *load_path = NULL, *history_path = NULL;
+    int epochs = 15, batch_size = 32, history_every = 0;
     double learning_rate = 0.001;
     int training_option = 0;
 
@@ -1088,11 +1225,17 @@ int main(int argc, char **argv)
             learning_rate = parse_number(argv[0], value, 1e-12, 10.0);
         else if (strcmp(name, "--output") == 0)
             output = value;
+        else if (strcmp(name, "--history") == 0)
+            history_path = value;
+        else if (strcmp(name, "--history-every") == 0)
+            history_every = (int)parse_number(argv[0], value, 1, 1000000);
         else
             usage(argv[0]);
     }
     if (load_path ? training_option || !input : !data_dir)
         usage(argv[0]);
+    if (history_every && !history_path)
+        die("--history-every needs --history", NULL);
 
     srand(42);
 
@@ -1108,7 +1251,8 @@ int main(int argc, char **argv)
             >= (int)sizeof(default_output))
             die("path too long", data_dir);
         load_path = output ? output : default_output;
-        train(data_dir, epochs, batch_size, learning_rate, load_path);
+        train(data_dir, epochs, batch_size, learning_rate, load_path,
+              history_path, history_every);
 
         /* Record how the best model classifies the validation images. */
         char validation_dir[PATH_LENGTH];

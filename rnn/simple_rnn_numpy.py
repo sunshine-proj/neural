@@ -17,7 +17,9 @@ SGD, and global gradient clipping.
 
 The learned parameters and test predictions are saved in the results folder
 (see common/results.py). --predict runs the model on a new series, and --load
-uses saved parameters instead of training.
+uses saved parameters instead of training. With --history FILE, training is
+also recorded for the viewer (see common/history.py); --history-every N sets
+the epochs between snapshots.
 
 Requirements:
     pip install numpy matplotlib
@@ -27,6 +29,7 @@ Run:
     python simple_rnn_numpy.py --data ../data/timeseries.csv --epochs 10
     python simple_rnn_numpy.py --load ../results/simple_rnn_py_sine_params.txt \\
         --predict ../data/timeseries.csv
+    python simple_rnn_numpy.py --history ../results/simple_rnn_history.jsonl
 """
 
 import argparse
@@ -40,10 +43,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    add_history_options,
     add_model_options,
+    check_history_options,
     check_load_options,
     positive_int,
 )
+from common.history import History  # noqa: E402
 from common.timeseries import (  # noqa: E402
     load_new_series,
     load_series,
@@ -52,6 +58,8 @@ from common.timeseries import (  # noqa: E402
 )
 
 SEQUENCE_LENGTH = 25
+HIDDEN_SIZE = 16
+DEFAULT_HISTORY_EVERY = 1
 # Attribute names of the weights and biases, in file order.
 PARAMETER_NAMES = ("W_xh", "W_hh", "W_hy", "b_h", "b_y")
 
@@ -202,6 +210,39 @@ class SimpleRNN:
         self.b_y -= lr * db_y
 
         return float(loss)
+
+    def record_history(self, history, epoch, epochs, inputs, targets):
+        """
+        Write a snapshot of the network to the history file, if one is due.
+
+        Purpose: let the viewer replay training. The loss is the mean squared
+        error over all training windows with the weights being saved. There
+        is no accuracy, because the task is regression.
+
+        Args:
+            history: History to write to; may be disabled.
+            epoch: number of epochs trained so far.
+            epochs: number of epochs the run will train.
+            inputs: training windows, each of shape (time_steps, 1).
+            targets: the expected values for each window, same shape.
+        """
+
+        if not history.wanted(epoch, epochs):
+            return
+
+        loss = np.mean([
+            np.mean((self.predict(x) - y) ** 2)
+            for x, y in zip(inputs, targets)
+        ])
+        # The viewer wants weights[l][i][j] from neuron i to neuron j, which
+        # is the transpose of each matrix.
+        history.write({
+            "epoch": epoch,
+            "loss": loss,
+            "weights": [self.W_xh.T, self.W_hy.T],
+            "biases": [self.b_h.ravel(), self.b_y.ravel()],
+            "recurrent": self.W_hh.T,
+        })
 
     def predict(self, sequence):
         """
@@ -356,8 +397,10 @@ def parse_arguments():
     parser.add_argument("--train-ratio", type=float, default=0.8)
     parser.add_argument("--epochs", type=positive_int, default=30)
     add_model_options(parser)
+    add_history_options(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
+    check_history_options(parser, args)
     return args
 
 
@@ -373,7 +416,7 @@ def create_rnn():
 
     return SimpleRNN(
         input_size=1,
-        hidden_size=16,
+        hidden_size=HIDDEN_SIZE,
         output_size=1,
         learning_rate=0.01,
         seed=7,
@@ -408,6 +451,15 @@ def run_training(rnn, args):
     )
 
     epochs = args.epochs
+    history = History(
+        args.history, args.history_every or DEFAULT_HISTORY_EVERY
+    )
+    history.write_header(
+        network="simple_rnn", language="py", task="series",
+        activation="tanh", epochs=epochs,
+        layers=[1, rnn.hidden_size, 1], recurrent=1,
+    )
+    rnn.record_history(history, 0, epochs, X_train, Y_train)
     for epoch in range(epochs):
         # Shuffle training windows each epoch.
         order = np.random.permutation(len(X_train))
@@ -416,6 +468,8 @@ def run_training(rnn, args):
         for idx in order:
             loss = rnn.train_one_sequence(X_train[idx], Y_train[idx])
             losses.append(loss)
+
+        rnn.record_history(history, epoch + 1, epochs, X_train, Y_train)
 
         if (epoch + 1) % 5 == 0 or epoch == 0:
             test_losses = []
@@ -428,6 +482,8 @@ def run_training(rnn, args):
                 f"train loss: {np.mean(losses):.6f} | "
                 f"test loss: {np.mean(test_losses):.6f}"
             )
+
+    history.close()
 
     run = results.run_name("simple_rnn", args.data or "sine")
     save_params(rnn, mean, std, run)

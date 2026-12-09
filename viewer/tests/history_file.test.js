@@ -228,3 +228,79 @@ test("refuses gated layers too large to draw", () => {
             ...GATED_HEADER, layers: [1, 65, 1] }, gatedSnapshot(0))),
         /line 1: the viewer draws gates for at most 64 units/);
 });
+
+/* An image network with one layer of 2 filters that read 1 channel, 2 x 2. */
+const IMAGE_HEADER = {
+    format: "neural-history", version: 1, network: "cnn", task: "images",
+    epochs: 4, convolutions: [{ channels: 1, filters: 2, size: 2 }],
+};
+
+/* A valid snapshot for IMAGE_HEADER; `changes` replaces fields. */
+function imageSnapshot(epoch, changes = {}) {
+    return {
+        epoch, loss: 1.1, accuracy: 0.4,
+        validation_loss: 1.2, validation_accuracy: 0.3,
+        convolutions: [{
+            weights: [[0.1, -0.2], [0.3, 0.4], [0.5, -0.6], [0.7, 0.8]],
+            biases: [0.05, -0.9],
+        }], ...changes,
+    };
+}
+
+test("reads an image network and scales each layer by its largest value",
+     () => {
+    const result = HistoryFile.parse(file(IMAGE_HEADER, imageSnapshot(0)));
+    assert.deepStrictEqual(result.maxFilters, [0.9]);
+    assert.strictEqual(result.hasValidation, true);
+    assert.strictEqual(result.hasAccuracy, true);
+});
+
+test("an image file without validation scores has none to show", () => {
+    const { validation_loss, validation_accuracy, ...scores } =
+        imageSnapshot(0);
+    const result = HistoryFile.parse(file(IMAGE_HEADER, scores));
+    assert.strictEqual(result.hasValidation, false);
+});
+
+test("rejects an image header without convolution layers", () => {
+    const { convolutions, ...header } = IMAGE_HEADER;
+    assert.throws(() => HistoryFile.parse(file(header, imageSnapshot(0))),
+                  /line 1: convolutions must list layers/);
+});
+
+test("rejects a convolution layer that does not read the one before", () => {
+    const header = { ...IMAGE_HEADER, convolutions: [
+        { channels: 1, filters: 2, size: 2 },
+        { channels: 3, filters: 2, size: 2 }] };
+    assert.throws(() => HistoryFile.parse(file(header, imageSnapshot(0))),
+                  /line 1: convolutions\[1\] reads 3 channels/);
+});
+
+test("refuses filters too many to draw", () => {
+    const header = { ...IMAGE_HEADER, convolutions: [
+        { channels: 100, filters: 100, size: 3 }] };
+    assert.throws(() => HistoryFile.parse(file(header, imageSnapshot(0))),
+                  /line 1: the viewer draws at most 20000 filter weights/);
+});
+
+test("rejects a snapshot with the wrong number of filter rows", () => {
+    assert.throws(
+        () => HistoryFile.parse(file(IMAGE_HEADER, imageSnapshot(0, {
+            convolutions: [{ weights: [[1, 2]], biases: [0, 0] }] }))),
+        /line 2: convolutions\[0\]\.weights must have 4 rows/);
+});
+
+test("rejects filter biases of the wrong size", () => {
+    assert.throws(
+        () => HistoryFile.parse(file(IMAGE_HEADER, imageSnapshot(0, {
+            convolutions: [{ weights: imageSnapshot(0).convolutions[0]
+                .weights, biases: [1] }] }))),
+        /line 2: convolutions\[0\]\.biases must be a list of 2 numbers/);
+});
+
+test("rejects a validation loss that is not a number", () => {
+    assert.throws(
+        () => HistoryFile.parse(file(IMAGE_HEADER, imageSnapshot(0, {
+            validation_loss: "high" }))),
+        /line 2: validation_loss must be a number or null/);
+});

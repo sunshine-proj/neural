@@ -30,14 +30,14 @@
 
     <div id="viewer" class="layout" hidden>
         <section class="panel network-panel" aria-label="Network">
-            <div class="network-wrap">
+            <div id="network-wrap" class="network-wrap">
                 <svg id="network" role="img"
                      aria-label="The network: neurons in columns, joined by
                      lines whose width shows the weights"></svg>
                 <div id="network-tip" class="tooltip" hidden></div>
             </div>
-            <div id="recurrent-box" hidden>
-                <h2 id="grids-title">Recurrent weights</h2>
+            <div id="grids-box" hidden>
+                <h2 id="grids-title">Weights</h2>
                 <p id="grids-note" class="note"></p>
                 <div id="grids" class="network-wrap">
                     <div id="grid-figures"></div>
@@ -48,7 +48,7 @@
                     <div id="grid-tables"></div>
                 </details>
             </div>
-            <ul class="legend">
+            <ul id="legend" class="legend">
                 <li><svg width="30" height="10" aria-hidden="true">
                     <line x1="0" y1="5" x2="30" y2="5" class="edge positive"
                           stroke-width="3"/></svg> positive weight</li>
@@ -65,6 +65,10 @@
                     <div><dt>Loss</dt><dd id="loss">&mdash;</dd></div>
                     <div id="accuracy-readout"><dt>Training accuracy</dt>
                          <dd id="accuracy">&mdash;</dd></div>
+                    <div class="validation"><dt>Validation loss</dt>
+                         <dd id="validation-loss">&mdash;</dd></div>
+                    <div class="validation"><dt>Validation accuracy</dt>
+                         <dd id="validation-accuracy">&mdash;</dd></div>
                 </dl>
                 <h2>Loss
                     <label class="inline"><input id="log-scale"
@@ -74,11 +78,19 @@
                     <h2>Training accuracy</h2>
                     <div id="accuracy-chart" class="chart-box"></div>
                 </div>
+                <div id="validation-block">
+                    <h2>Validation loss
+                        <span class="note">(images the network never trains on)
+                        </span></h2>
+                    <div id="validation-loss-chart" class="chart-box"></div>
+                    <h2>Validation accuracy</h2>
+                    <div id="validation-accuracy-chart"
+                         class="chart-box"></div>
+                </div>
                 <details>
                     <summary>Show data as a table</summary>
                     <table id="data-table">
-                        <thead><tr><th>Epoch</th><th>Loss</th>
-                            <th>Accuracy</th></tr></thead>
+                        <thead><tr id="data-head"></tr></thead>
                         <tbody></tbody>
                     </table>
                     <p id="data-note" class="note"></p>

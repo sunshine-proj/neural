@@ -13,9 +13,11 @@ const page = {
     index: 0,           /* snapshot being shown */
     timer: null,        /* playback interval, or null while paused */
     network: null,
-    grids: [],          /* weight grids of a recurrent layer, see makeGrids */
+    grids: [],          /* weight grids, see makeGrids and makeFilterGrids */
     lossChart: null,
     accuracyChart: null,
+    validationLossChart: null,
+    validationAccuracyChart: null,
     outputs: null,
 };
 
@@ -63,19 +65,51 @@ function seriesOf(name) {
 }
 
 /*
- * Redraw both charts from the loaded file.
+ * List every chart of the page.
+ *
+ * Purpose: the charts always move and redraw together.
+ *
+ * Returns: list of the four chart objects.
+ */
+function allCharts() {
+    return [page.lossChart, page.accuracyChart,
+            page.validationLossChart, page.validationAccuracyChart];
+}
+
+/*
+ * Redraw the charts from the loaded file.
  *
  * Purpose: needed after loading a file and after toggling the log scale.
  */
 function drawCharts() {
     const epochs = page.file.snapshots.map((s) => s.epoch);
-    page.lossChart.setData(epochs, seriesOf("loss"),
-                           byId("log-scale").checked,
+    const log = byId("log-scale").checked;
+
+    page.lossChart.setData(epochs, seriesOf("loss"), log,
                            "Training loss against epoch");
     page.accuracyChart.setData(epochs, seriesOf("accuracy"), false,
                                "Training accuracy against epoch");
-    page.lossChart.setCursor(page.index);
-    page.accuracyChart.setCursor(page.index);
+    page.validationLossChart.setData(
+        epochs, seriesOf("validation_loss"), log,
+        "Validation loss against epoch");
+    page.validationAccuracyChart.setData(
+        epochs, seriesOf("validation_accuracy"), false,
+        "Validation accuracy against epoch");
+    allCharts().forEach((chart) => chart.setCursor(page.index));
+}
+
+/*
+ * Show a fraction as a percentage.
+ *
+ * Purpose: accuracy is stored as a fraction, and may be missing.
+ *
+ * Parameters:
+ *   fraction - number from 0 to 1, or null or undefined
+ *
+ * Returns: text such as "87.5 %", or a dash.
+ */
+function percent(fraction) {
+    return fraction == null ? "—" : `${(100 * fraction).toFixed(1)} %`;
 }
 
 /*
@@ -88,14 +122,28 @@ function fillDataTable() {
     const body = byId("data-table").tBodies[0];
     const snapshots = page.file.snapshots;
     const step = Math.ceil(snapshots.length / MAX_TABLE_ROWS);
+    const columns = [
+        ["Epoch", (s) => s.epoch.toLocaleString()],
+        ["Loss", (s) => formatNumber(s.loss, 4)],
+        ["Accuracy", (s) => percent(s.accuracy)],
+    ];
 
+    if (page.file.hasValidation)
+        columns.push(
+            ["Validation loss", (s) => formatNumber(s.validation_loss, 4)],
+            ["Validation accuracy", (s) => percent(s.validation_accuracy)]);
+
+    clearElement(byId("data-head"));
+    columns.forEach(([title]) => {
+        byId("data-head").appendChild(
+            document.createElement("th")).textContent = title;
+    });
     clearElement(body);
     for (let i = 0; i < snapshots.length; i += step) {
         const row = body.insertRow();
-        row.insertCell().textContent = snapshots[i].epoch.toLocaleString();
-        row.insertCell().textContent = formatNumber(snapshots[i].loss, 4);
-        row.insertCell().textContent = snapshots[i].accuracy == null
-            ? "—" : `${(100 * snapshots[i].accuracy).toFixed(1)} %`;
+        columns.forEach(([, value]) => {
+            row.insertCell().textContent = value(snapshots[i]);
+        });
     }
     byId("data-note").textContent = step > 1
         ? `Showing every ${step}th of ${snapshots.length} snapshots.` : "";
@@ -117,18 +165,32 @@ function openFile(name, file) {
     page.index = 0;
 
     const header = file.header;
+    const isImages = header.task === "images";
+    const shape = isImages
+        ? `${header.convolutions.map((c) => c.filters).join("-")} filters`
+        : header.layers.join("-");
     byId("file-name").textContent =
         `${name} — ${header.network} (${header.language || "?"}), ` +
-        `${header.layers.join("-")}, ${header.activation || "?"} activation`;
+        `${shape}, ${header.activation || "?"} activation`;
     byId("empty").hidden = true;
     byId("viewer").hidden = false;
 
-    page.network = new NetworkView(
+    /* An image network has filters instead of a diagram of neurons. */
+    byId("network-wrap").hidden = isImages;
+    byId("legend").hidden = isImages;
+    page.network = isImages ? null : new NetworkView(
         byId("network"), header.layers, header.gates ? header.recurrent
                                                      : undefined);
-    makeGrids(header);
+    if (isImages)
+        makeFilterGrids(header);
+    else
+        makeGrids(header);
     byId("accuracy-block").hidden = !file.hasAccuracy;
     byId("accuracy-readout").hidden = !file.hasAccuracy;
+    byId("validation-block").hidden = !file.hasValidation;
+    document.querySelectorAll(".validation").forEach((element) => {
+        element.hidden = !file.hasValidation;
+    });
     page.outputs = header.inputs
         ? new OutputsTable(byId("outputs"), header.inputs, header.targets)
         : null;
@@ -170,14 +232,12 @@ function gridSources(count, label, group) {
  *   header - header of the loaded file
  */
 function makeGrids(header) {
-    const figures = byId("grid-figures");
-    const tables = byId("grid-tables");
     const layer = header.recurrent;
 
-    clearElement(figures);
-    clearElement(tables);
+    clearElement(byId("grid-figures"));
+    clearElement(byId("grid-tables"));
     page.grids = [];
-    byId("recurrent-box").hidden = layer === undefined;
+    byId("grids-box").hidden = layer === undefined;
     if (layer === undefined)
         return;
 
@@ -201,26 +261,93 @@ function makeGrids(header) {
                               (i) => `input ${i}`, "input"),
                ...earlier, { label: "bias", group: "bias" }]
             : earlier;
-        const figure = document.createElement("figure");
-        const caption = figure.appendChild(
-            document.createElement("figcaption"));
-        const svg = svgElement("svg", {
-            class: "weight-grid", role: "img",
-            "aria-label": `Grid of the weights of ${name}`,
-        }, figure);
 
-        caption.textContent = name;
-        figures.appendChild(figure);
-        figure.className = "grid-figure";
-        page.grids.push({
-            grid: new WeightGrid(svg, sources, units, String(k)),
-            sources, name,
-            table: tables.appendChild(document.createElement("table")),
+        addGrid({
+            name, sources, columns: units, target: "unit",
             matrixOf: (snapshot) => header.gates
                 ? HistoryFile.stackGate(snapshot.gates[k])
                 : snapshot.recurrent,
+            largest: (file) => file.maxRecurrent,
         });
-        page.grids[k].table.className = "grid-table";
+    });
+}
+
+/*
+ * Build the filter grids of an image network.
+ *
+ * Purpose: one grid per convolution layer. A column is one filter; its rows
+ * are the values the filter reads (each channel of the input, at each
+ * position of its window), then the bias.
+ *
+ * Parameters:
+ *   header - header of the loaded file
+ */
+function makeFilterGrids(header) {
+    clearElement(byId("grid-figures"));
+    clearElement(byId("grid-tables"));
+    page.grids = [];
+    byId("grids-box").hidden = false;
+    byId("grids-title").textContent = "Convolution filters";
+    byId("grids-note").textContent =
+        "Column: one filter. Rows: what it reads, for each input channel " +
+        "the positions of its window, then the bias. Blue is positive, " +
+        "red hatched is negative; shade shows size. The dense layers hold " +
+        "too many weights to record.";
+
+    header.convolutions.forEach((layer, k) => {
+        const sources = [];
+
+        for (let channel = 1; channel <= layer.channels; channel++)
+            for (let row = 1; row <= layer.size; row++)
+                for (let column = 1; column <= layer.size; column++)
+                    sources.push({
+                        label: `channel ${channel}, row ${row}, ` +
+                               `column ${column}`,
+                        group: `channel ${channel}`,
+                    });
+        sources.push({ label: "bias", group: "bias" });
+
+        addGrid({
+            name: `Convolution layer ${k + 1}: ${layer.filters} filters, ` +
+                  `${layer.size} × ${layer.size}`,
+            sources, columns: layer.filters, target: "filter",
+            matrixOf: (snapshot) =>
+                HistoryFile.stackFilters(snapshot.convolutions[k]),
+            largest: (file) => file.maxFilters[k],
+        });
+    });
+}
+
+/*
+ * Add one weight grid, with its text table, to the page.
+ *
+ * Purpose: shared by the recurrent and the convolution views.
+ *
+ * Parameters:
+ *   grid - {name, sources, columns, target, matrixOf, largest}: the title,
+ *          the rows (see gridSources), the number of columns, what a column
+ *          is called, a function that finds the matrix in a snapshot, and a
+ *          function that finds the largest weight in the parsed file
+ */
+function addGrid(grid) {
+    const figure = document.createElement("figure");
+    const caption = figure.appendChild(document.createElement("figcaption"));
+    const svg = svgElement("svg", {
+        class: "weight-grid", role: "img",
+        "aria-label": `Grid of the weights of ${grid.name}`,
+    }, figure);
+
+    caption.textContent = grid.name;
+    figure.className = "grid-figure";
+    byId("grid-figures").appendChild(figure);
+
+    const table = byId("grid-tables").appendChild(
+        document.createElement("table"));
+    table.className = "grid-table";
+    page.grids.push({
+        ...grid, table,
+        view: new WeightGrid(svg, grid.sources, grid.columns,
+                             String(page.grids.length), grid.target),
     });
 }
 
@@ -235,9 +362,10 @@ function makeGrids(header) {
  *   name    - title of the grid
  *   sources - the grid's rows, as {label}
  *   matrix  - weights of the current snapshot, matrix[i][j] from source i to
- *             unit j
+ *             column j
+ *   target  - what a column is called, such as "unit" or "filter"
  */
-function fillGridTable(table, name, sources, matrix) {
+function fillGridTable(table, name, sources, matrix, target) {
     const addHeader = (row, text) => {
         row.appendChild(document.createElement("th")).textContent = text;
     };
@@ -245,7 +373,7 @@ function fillGridTable(table, name, sources, matrix) {
     clearElement(table);
     table.createCaption().textContent = name;
     const head = table.createTHead().insertRow();
-    addHeader(head, "from \\ to unit");
+    addHeader(head, `from \\ to ${target}`);
     matrix[0].forEach((_, j) => addHeader(head, j + 1));
     const body = table.createTBody();
     matrix.forEach((row, i) => {
@@ -271,15 +399,17 @@ function show(index) {
     page.index = Math.max(0, Math.min(snapshots.length - 1, index));
     const snapshot = snapshots[page.index];
 
-    page.network.update(snapshot, page.file.maxWeight, page.file.maxBias);
-    for (const { grid, sources, name, table, matrixOf } of page.grids) {
-        const matrix = matrixOf(snapshot);
+    if (page.network)
+        page.network.update(snapshot, page.file.maxWeight,
+                            page.file.maxBias);
+    for (const grid of page.grids) {
+        const matrix = grid.matrixOf(snapshot);
 
-        grid.update(matrix, page.file.maxRecurrent);
-        fillGridTable(table, name, sources, matrix);
+        grid.view.update(matrix, grid.largest(page.file));
+        fillGridTable(grid.table, grid.name, grid.sources, matrix,
+                      grid.target);
     }
-    page.lossChart.setCursor(page.index);
-    page.accuracyChart.setCursor(page.index);
+    allCharts().forEach((chart) => chart.setCursor(page.index));
     if (page.outputs && snapshot.outputs)
         page.outputs.update(snapshot.outputs);
 
@@ -287,8 +417,11 @@ function show(index) {
     byId("epoch").textContent = `Epoch ${snapshot.epoch.toLocaleString()} ` +
         `of ${page.file.header.epochs.toLocaleString()}`;
     byId("loss").textContent = formatNumber(snapshot.loss, 4);
-    byId("accuracy").textContent = snapshot.accuracy == null
-        ? "—" : `${(100 * snapshot.accuracy).toFixed(1)} %`;
+    byId("accuracy").textContent = percent(snapshot.accuracy);
+    byId("validation-loss").textContent =
+        formatNumber(snapshot.validation_loss, 4);
+    byId("validation-accuracy").textContent =
+        percent(snapshot.validation_accuracy);
 }
 
 /*
@@ -423,6 +556,15 @@ function start() {
         format: (v) => (v === null ? "—" : `${Math.round(100 * v)} %`),
         fixedRange: [0, 1], onSeek: seek,
     });
+    page.validationLossChart = new LineChart(byId("validation-loss-chart"), {
+        format: (v) => (v === null ? "—" : formatNumber(v, 3)),
+        fixedRange: null, onSeek: seek,
+    });
+    page.validationAccuracyChart = new LineChart(
+        byId("validation-accuracy-chart"), {
+            format: (v) => (v === null ? "—" : `${Math.round(100 * v)} %`),
+            fixedRange: [0, 1], onSeek: seek,
+        });
 
     byId("file-input").addEventListener("change", (e) => {
         if (e.target.files[0])

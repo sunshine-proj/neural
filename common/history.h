@@ -30,14 +30,24 @@ typedef struct {
     const double *targets;   /* count x outputs */
 } HistoryRows;
 
+/* One convolution layer of an image network, listed in the header. */
+typedef struct {
+    int channels;                /* channels the layer reads */
+    int filters;                 /* filters it applies */
+    int size;                    /* width and height of each filter */
+} HistoryConvolution;
+
 /* What the first line of a history file says. Unused fields stay zero. */
 typedef struct {
     const char *network;         /* such as "mlp" */
-    const char *task;            /* "logic" or "series" */
+    const char *task;            /* "logic", "series" or "images" */
     const char *activation;      /* name of the hidden-layer activation */
     int epochs;                  /* epochs the run trains, at most */
-    const int *layers;           /* neurons per layer, input first */
+    const int *layers;           /* neurons per layer, input first; none
+                                    (layer_count 0) for an image network */
     int layer_count;             /* entries in layers */
+    const HistoryConvolution *convolutions;  /* image network, or NULL */
+    int convolution_count;       /* entries in convolutions */
     int recurrent;               /* hidden layer that feeds back, or 0 */
     const char *const *gates;    /* gate names of an LSTM or GRU, or NULL */
     int gate_count;              /* entries in gates */
@@ -54,6 +64,8 @@ void history_open(History *history, const char *path, int every);
 int history_wanted(const History *history, int epoch, int epochs);
 void history_write_header(const History *history,
                           const HistoryHeader *header);
+void history_begin_fields(const History *history, int epoch, double loss,
+                          double accuracy);
 void history_begin_snapshot(const History *history, int epoch, double loss,
                             double accuracy);
 void history_write_number(FILE *file, double value);

@@ -1,11 +1,12 @@
 /*
  * A grid of weights, one cell per weight.
  *
- * Used where lines would be too dense: the recurrent weights of an RNN, and
- * the weights of each gate of an LSTM or GRU. Row i, column j is the weight
- * from source i to unit j. Blue is positive and red with hatching is
- * negative, so sign never depends on colour alone; the shade shows size,
- * scaled by the largest such weight in the whole file.
+ * Used where lines would be too dense: the recurrent weights of an RNN, the
+ * weights of each gate of an LSTM or GRU, and the filters of a CNN. Row i,
+ * column j is the weight from source i to unit (or filter) j. Blue is
+ * positive and red with hatching is negative, so sign never depends on
+ * colour alone; the shade shows size, scaled by the largest such weight in
+ * the whole file.
  */
 
 const GRID_SIZE = 320;
@@ -25,9 +26,12 @@ class WeightGrid {
      *   units    - number of columns
      *   id       - text that makes this grid's hatch pattern unique on the
      *              page
+     *   target   - what a column is called in tooltips, such as "unit" or
+     *              "filter"
      */
-    constructor(svg, sources, units, id) {
+    constructor(svg, sources, units, id, target = "unit") {
         this.sources = sources;
+        this.target = target;
         this.cells = [];
 
         const width = GRID_SIZE / units;
@@ -75,8 +79,8 @@ class WeightGrid {
         matrix.forEach((row, i) => row.forEach((weight, j) => {
             const { shade, hatch } = this.cells[i][j];
             const strength = largest > 0 ? Math.abs(weight) / largest : 0;
-            const tip = `${this.sources[i].label} → unit ${j + 1}: ` +
-                        `weight ${formatNumber(weight)}`;
+            const tip = `${this.sources[i].label} → ${this.target} ` +
+                        `${j + 1}: weight ${formatNumber(weight)}`;
 
             shade.setAttribute("fill-opacity", (MIN_CELL_OPACITY +
                 (1 - MIN_CELL_OPACITY) * strength).toFixed(2));

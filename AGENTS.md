@@ -102,7 +102,7 @@ Product requirements: [PRD.md](PRD.md).
 A network can record its training with `--history FILE` (and
 `--history-every N`, the interval in epochs) and the page in `viewer/` replays
 the file. The perceptron, the 2-2-1 network, the multilayer perceptron, the
-deep network, the vanilla RNN (`rnn_numpy`) and the LSTM/GRU do this so far; PRD.md lists what comes next. When you add
+deep network, the vanilla RNN (`rnn_numpy`, `simple_rnn_numpy.py`), the LSTM/GRU and the CNN do this so far; PRD.md lists what comes next. When you add
 history to another network, follow this section so
 the viewer keeps working.
 
@@ -118,10 +118,11 @@ Header, the first line:
 | `format` | always `"neural-history"` |
 | `version` | `1`; raise it for any change that breaks old readers |
 | `network`, `language` | for example `"mlp"`, `"c"` or `"py"` |
-| `task` | `"logic"` or `"series"` |
+| `task` | `"logic"`, `"series"` or `"images"` |
 | `activation` | hidden-layer activation name |
 | `epochs` | number of epochs the run trains (at most, for the perceptron, which stops once every row is right) |
-| `layers` | neurons per layer, input first |
+| `layers` | neurons per layer, input first; not written for `"images"` |
+| `convolutions` | `"images"` only, instead of `layers`: per convolution layer `{"channels", "filters", "size"}`; a layer reads the filters of the one before. Dense layers are not recorded (too many weights) |
 | `recurrent` | optional: number of the one hidden layer that feeds its previous state back into itself (an RNN, LSTM or GRU) |
 | `gates` | optional, needs `recurrent`: names of the gates of that layer (LSTM or GRU), at most 64 units; in the files the LSTM order is forget, input, candidate, output and the GRU order reset, update, candidate |
 | `inputs`, `targets` | logic only: the truth-table rows and expected outputs; with one output `targets` is a number per row, with several a list per row |
@@ -132,6 +133,8 @@ Snapshot, every following line:
 | --- | --- |
 | `epoch` | epochs trained so far; `0` is the state before training |
 | `loss`, `accuracy` | measured on the training data with these weights; `null` if not finite. Leave `accuracy` out for regression |
+| `validation_loss`, `validation_accuracy` | optional, same rules as `loss` and `accuracy`, measured on images the network does not train on (CNN) |
+| `convolutions` | `"images"` only, instead of `weights` and `biases`: per layer `{"weights", "biases"}`, where `weights[i][j]` joins input value `i` of filter `j` (channel by channel, then row by row, column by column) and `biases[j]` is its bias. For the CNN, after epoch 0 `loss` and `accuracy` are averages over the epoch while it trained |
 | `weights` | per layer, `weights[l][i][j]` joins neuron `i` of layer `l` to neuron `j` of layer `l + 1` |
 | `biases` | per layer, `biases[l][j]` |
 | `recurrent` | only with a header `recurrent` and no `gates`: `recurrent[i][j]` joins neuron `i` of that layer at the earlier step to neuron `j` at the current step |

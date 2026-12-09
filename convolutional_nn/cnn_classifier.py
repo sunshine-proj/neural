@@ -29,13 +29,17 @@ Dataset layout (three class folders are required):
 
 The learned parameters and predictions are saved in the results folder (see
 common/results.py). --predict classifies an image or a folder of images, and
---load uses saved parameters instead of training.
+--load uses saved parameters instead of training. With --history FILE,
+training is also recorded for the viewer (see common/history.py); only the
+convolution filters are recorded, because the dense layers are too large.
 
 Install:
     python -m pip install torch torchvision pillow
 
 Run:
     python cnn_classifier.py --data-dir ./dataset --epochs 15
+    python cnn_classifier.py --data-dir ./dataset \\
+        --history ../results/cnn_history.jsonl
     python cnn_classifier.py --load ../results/cnn_py_dataset_params.pth \\
         --predict image.jpg
 
@@ -56,9 +60,20 @@ from torchvision import datasets, transforms
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
-from common.cli import add_model_options, check_load_options  # noqa: E402
+from common.cli import (  # noqa: E402
+    add_history_options,
+    add_model_options,
+    check_history_options,
+    check_load_options,
+)
+from common.history import History  # noqa: E402
 
 IMAGE_EXTENSIONS = {".ppm", ".jpg", ".jpeg", ".png", ".bmp"}
+
+# Aim for about this many snapshots when --history-every is not given.
+HISTORY_SNAPSHOTS = 50
+# Positions of the two convolution layers in CNN.features.
+CONVOLUTION_POSITIONS = (0, 3)
 
 
 class CNN(nn.Module):
@@ -212,6 +227,63 @@ def run_epoch(model, loader, loss_fn, device, optimizer=None):
     return total_loss / max(total, 1), correct / max(total, 1)
 
 
+def record_history(history, model, epoch, epochs, scores):
+    """
+    Write a snapshot of the training to the history file, if one is due.
+
+    Purpose: record the convolution filters and the scores after an epoch.
+    The dense layers hold 131 thousand weights, too many for a file the
+    browser opens, so only the filters are recorded.
+
+    Args:
+        history: History to write to; may be disabled.
+        model: network with the current parameters.
+        epoch: epochs trained so far, 0 before training.
+        epochs: epochs the run trains.
+        scores: (train loss, train accuracy, validation loss, validation
+            accuracy) of that epoch.
+    """
+    if not history.wanted(epoch, epochs):
+        return
+    convolutions = []
+    for position in CONVOLUTION_POSITIONS:
+        layer = model.features[position]
+        # Row i is one input value of a filter, column j is filter j.
+        matrix = layer.weight.detach().cpu().flatten(1).T
+        convolutions.append({
+            "weights": matrix.numpy(),
+            "biases": layer.bias.detach().cpu().numpy(),
+        })
+    history.write({
+        "epoch": epoch,
+        "loss": scores[0],
+        "accuracy": scores[1],
+        "validation_loss": scores[2],
+        "validation_accuracy": scores[3],
+        "convolutions": convolutions,
+    })
+
+
+def history_header(model):
+    """
+    Describe the convolution layers for the history header.
+
+    Purpose: the viewer needs the shape of each layer to draw its filters.
+
+    Args:
+        model: the CNN.
+
+    Returns:
+        List of {channels, filters, size} per convolution layer.
+    """
+    layers = [model.features[p] for p in CONVOLUTION_POSITIONS]
+    return [
+        {"channels": layer.in_channels, "filters": layer.out_channels,
+         "size": layer.kernel_size[0]}
+        for layer in layers
+    ]
+
+
 def train(args, output):
     """
     Train the network, saving the parameters of the best epoch.
@@ -241,6 +313,22 @@ def train(args, output):
     best_val_accuracy = -1.0
     output.parent.mkdir(parents=True, exist_ok=True)
 
+    # Opened only now, so a bad dataset does not leave an empty file.
+    history = History(
+        args.history,
+        args.history_every or -(-args.epochs // HISTORY_SNAPSHOTS),
+    )
+    history.write_header(
+        network="cnn", language="py", task="images", activation="relu",
+        epochs=args.epochs, convolutions=history_header(model),
+    )
+    # Epoch 0: how the untrained network scores.
+    if history.file:
+        record_history(history, model, 0, args.epochs, (
+            *run_epoch(model, train_loader, loss_fn, device),
+            *run_epoch(model, val_loader, loss_fn, device),
+        ))
+
     for epoch in range(1, args.epochs + 1):
         train_loss, train_accuracy = run_epoch(
             model, train_loader, loss_fn, device, optimizer
@@ -249,6 +337,8 @@ def train(args, output):
             model, val_loader, loss_fn, device
         )
 
+        record_history(history, model, epoch, args.epochs,
+                       (train_loss, train_accuracy, val_loss, val_accuracy))
         print(
             f"Epoch {epoch:02d}/{args.epochs} | "
             f"train loss: {train_loss:.4f} | "
@@ -269,6 +359,7 @@ def train(args, output):
 
     print(f"Best validation accuracy: {best_val_accuracy:.1%}")
     print("Training complete.")
+    history.close()
 
 
 def load_model(model_path: Path):
@@ -407,12 +498,14 @@ def parse_arguments():
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--output", type=Path)
     add_model_options(parser)
+    add_history_options(parser)
     parser.add_argument(
         "--model", dest="load", type=Path, help="older name of --load"
     )
     args = parser.parse_args()
 
     check_load_options(parser, args, aliases=("--model",))
+    check_history_options(parser, args)
     if not args.load and not args.data_dir:
         parser.error("give --data-dir to train, or --load and --predict")
 

@@ -12,6 +12,11 @@ const HistoryFile = (() => {
     const VERSION = 1;
     /* Gate grids are drawn cell by cell, so larger layers are refused. */
     const MAX_GATED_UNITS = 64;
+    /* Filters are drawn the same way, so they have a limit too. */
+    const MAX_FILTER_WEIGHTS = 20000;
+    /* Numbers every snapshot may have, each a number or null. */
+    const SCORE_NAMES = ["loss", "accuracy", "validation_loss",
+                         "validation_accuracy"];
 
     /*
      * Throw an error that names the line of the file.
@@ -145,6 +150,72 @@ const HistoryFile = (() => {
     }
 
     /*
+     * Check the convolution layers listed in the header of an image network.
+     *
+     * Purpose: an image network has no list of layer sizes; each
+     * convolution layer says how many channels it reads, how many filters it
+     * has and how wide they are. A layer reads the filters of the one
+     * before it.
+     *
+     * Parameters:
+     *   header     - parsed first line
+     *   lineNumber - line of the file
+     */
+    function checkConvolutionLayers(header, lineNumber) {
+        const layers = header.convolutions;
+        const isCount = (n) => Number.isInteger(n) && n >= 1;
+
+        if (!Array.isArray(layers) || layers.length === 0 ||
+            !layers.every((layer) => layer !== null &&
+                isCount(layer.channels) && isCount(layer.filters) &&
+                isCount(layer.size)))
+            fail(lineNumber, "convolutions must list layers with " +
+                 "channels, filters and size");
+        layers.forEach((layer, k) => {
+            if (layer.filters * layer.channels * layer.size ** 2 >
+                MAX_FILTER_WEIGHTS)
+                fail(lineNumber, `the viewer draws at most ` +
+                     `${MAX_FILTER_WEIGHTS} filter weights per layer`);
+            if (k > 0 && layer.channels !== layers[k - 1].filters)
+                fail(lineNumber, `convolutions[${k}] reads ${layer.channels} ` +
+                     `channels, but the layer before has ` +
+                     `${layers[k - 1].filters} filters`);
+        });
+    }
+
+    /*
+     * Check the filters of one snapshot of an image network.
+     *
+     * Purpose: written like the weights of a dense layer: row i is one value
+     * a filter reads (a channel and a position in its window), column j is
+     * filter j, followed by one bias per filter.
+     *
+     * Parameters:
+     *   snapshot   - parsed line
+     *   header     - the file's header, which lists the convolution layers
+     *   lineNumber - line of the file
+     */
+    function checkConvolutions(snapshot, header, lineNumber) {
+        const layers = header.convolutions;
+        const found = snapshot.convolutions;
+
+        if (!Array.isArray(found) || found.length !== layers.length)
+            fail(lineNumber, `convolutions must have ${layers.length} layers`);
+        found.forEach((layer, k) => {
+            const rows = layers[k].channels * layers[k].size ** 2;
+            const name = `convolutions[${k}]`;
+
+            if (layer === null || typeof layer !== "object" ||
+                !Array.isArray(layer.weights) || layer.weights.length !== rows)
+                fail(lineNumber, `${name}.weights must have ${rows} rows`);
+            layer.weights.forEach((row) => checkNumbers(
+                row, layers[k].filters, `${name}.weights row`, lineNumber));
+            checkNumbers(layer.biases, layers[k].filters,
+                         `${name}.biases`, lineNumber);
+        });
+    }
+
+    /*
      * Check the first line of a history file.
      *
      * Purpose: refuse files from another tool or a newer format version.
@@ -160,14 +231,30 @@ const HistoryFile = (() => {
         if (header.version !== VERSION)
             fail(lineNumber, `unsupported version ${header.version}; ` +
                  `this viewer reads version ${VERSION}`);
+        if (!Number.isInteger(header.epochs) || header.epochs < 1)
+            fail(lineNumber, "epochs must be a whole number of at least 1");
+        if (header.task === "images")
+            checkConvolutionLayers(header, lineNumber);
+        else
+            checkLayerHeader(header, lineNumber);
+    }
 
+    /*
+     * Check the header fields of a network made of fully connected layers.
+     *
+     * Purpose: the layer sizes and the optional recurrent, gate and
+     * truth-table fields all depend on each other.
+     *
+     * Parameters:
+     *   header     - parsed first line
+     *   lineNumber - line of the file
+     */
+    function checkLayerHeader(header, lineNumber) {
         const layers = header.layers;
         if (!Array.isArray(layers) || layers.length < 2 ||
             !layers.every((n) => Number.isInteger(n) && n >= 1))
             fail(lineNumber, "layers must list the neuron count of 2 or " +
                  "more layers");
-        if (!Number.isInteger(header.epochs) || header.epochs < 1)
-            fail(lineNumber, "epochs must be a whole number of at least 1");
         if (header.recurrent !== undefined) {
             if (!Number.isInteger(header.recurrent) ||
                 header.recurrent < 1 || header.recurrent > layers.length - 2)
@@ -222,17 +309,34 @@ const HistoryFile = (() => {
      *   lineNumber - line of the file
      */
     function checkSnapshot(snapshot, header, lineNumber) {
-        const layers = header.layers;
-        const links = layers.length - 1;
-
         if (snapshot === null || typeof snapshot !== "object" ||
             !isNumber(snapshot.epoch))
             fail(lineNumber, "a snapshot needs a numeric epoch");
-        for (const name of ["loss", "accuracy"]) {
+        for (const name of SCORE_NAMES) {
             const value = snapshot[name];
             if (value !== null && value !== undefined && !isNumber(value))
                 fail(lineNumber, `${name} must be a number or null`);
         }
+        if (header.task === "images")
+            checkConvolutions(snapshot, header, lineNumber);
+        else
+            checkLayerSnapshot(snapshot, header, lineNumber);
+    }
+
+    /*
+     * Check the weights of one snapshot of a network of dense layers.
+     *
+     * Purpose: the part of checkSnapshot that depends on the layer sizes.
+     *
+     * Parameters:
+     *   snapshot   - parsed line
+     *   header     - the file's header
+     *   lineNumber - line of the file
+     */
+    function checkLayerSnapshot(snapshot, header, lineNumber) {
+        const layers = header.layers;
+        const links = layers.length - 1;
+
         if (!Array.isArray(snapshot.weights) ||
             snapshot.weights.length !== links ||
             !Array.isArray(snapshot.biases) ||
@@ -301,6 +405,22 @@ const HistoryFile = (() => {
     }
 
     /*
+     * Join the weights and biases of one convolution layer into a grid.
+     *
+     * Purpose: the viewer draws the filters of a layer as one grid, like a
+     * gate: row i, column j is the weight from value i to filter j, with the
+     * biases as a last row.
+     *
+     * Parameters:
+     *   layer - {weights, biases} from a snapshot
+     *
+     * Returns: list of rows, each with one number per filter.
+     */
+    function stackFilters(layer) {
+        return [...layer.weights, layer.biases];
+    }
+
+    /*
      * Read and check the text of a history file.
      *
      * Purpose: the only entry point the rest of the viewer uses.
@@ -309,8 +429,9 @@ const HistoryFile = (() => {
      *   text - whole file content
      *
      * Returns: {header, snapshots, maxWeight, maxBias, maxRecurrent,
-     * hasAccuracy}; throws an Error whose message names the problem and its
-     * line.
+     * maxFilters, hasAccuracy, hasValidation}; maxFilters has one entry per
+     * convolution layer. Throws an Error whose message names the problem and
+     * its line.
      */
     function parse(text) {
         const header = { value: null };
@@ -318,6 +439,7 @@ const HistoryFile = (() => {
         let maxWeight = 0;
         let maxBias = 0;
         let maxRecurrent = 0;
+        const maxFilters = [];
 
         text.split("\n").forEach((line, index) => {
             const lineNumber = index + 1;
@@ -336,10 +458,14 @@ const HistoryFile = (() => {
                 return;
             }
             checkSnapshot(record, header.value, lineNumber);
-            maxWeight = Math.max(maxWeight, largest(record.weights));
-            maxBias = Math.max(maxBias, largest(record.biases));
+            maxWeight = Math.max(maxWeight, largest(record.weights || []));
+            maxBias = Math.max(maxBias, largest(record.biases || []));
             maxRecurrent = Math.max(maxRecurrent, largest(
                 record.recurrent || (record.gates || []).map(stackGate)));
+            (record.convolutions || []).forEach((layer, k) => {
+                maxFilters[k] = Math.max(maxFilters[k] || 0,
+                                         largest(stackFilters(layer)));
+            });
             snapshots.push(record);
         });
 
@@ -349,12 +475,14 @@ const HistoryFile = (() => {
             throw new Error("the file has a header but no snapshots");
         return {
             header: header.value, snapshots, maxWeight, maxBias,
-            maxRecurrent,
+            maxRecurrent, maxFilters,
             hasAccuracy: snapshots.some((s) => typeof s.accuracy === "number"),
+            hasValidation: snapshots.some(
+                (s) => typeof s.validation_loss === "number"),
         };
     }
 
-    return { parse, stackGate };
+    return { parse, stackGate, stackFilters };
 })();
 
 if (typeof module !== "undefined")

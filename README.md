@@ -124,6 +124,7 @@ python rnn_numpy.py
 python rnn_numpy.py --data ../data/timeseries.csv --epochs 5
 python simple_rnn_numpy.py             # second, Python-only example
 python simple_rnn_numpy.py --data ../data/timeseries.csv --epochs 5
+python simple_rnn_numpy.py --history ../results/simple_rnn_history.jsonl
 ```
 
 | Option | Meaning | Default |
@@ -133,7 +134,7 @@ python simple_rnn_numpy.py --data ../data/timeseries.csv --epochs 5
 | `--epochs N` | training passes | 25 (`simple_rnn_numpy.py`: 30) |
 | `--csv FILE` | also save test predictions to this file (C only) | none |
 | `--grad-check` | verify gradients, no training (C only) | off |
-| `--history FILE` | record training for the [viewer](#watching-a-network-learn) (`rnn_numpy` only) | none |
+| `--history FILE` | record training for the [viewer](#watching-a-network-learn) | none |
 | `--history-every N` | epochs between snapshots; needs `--history` | 1 |
 
 The Python programs take much longer than the C one on large files. Both show
@@ -182,13 +183,23 @@ dataset/
 ```sh
 cd convolutional_nn
 gcc -std=c99 -O3 -march=native -Wall -Wextra cnn_classifier.c \
-    ../common/results.c -o cnn_classifier -lm
+    ../common/results.c ../common/history.c ../common/logic.c \
+    -o cnn_classifier -lm
 ./cnn_classifier --data-dir ./dataset --epochs 15
+./cnn_classifier --data-dir ./dataset --history ../results/cnn_history.jsonl
 ./cnn_classifier --load ../results/cnn_c_dataset_params.bin --predict image.ppm
 python cnn_classifier.py --data-dir ./dataset --epochs 15
+python cnn_classifier.py --data-dir ./dataset \
+    --history ../results/cnn_history.jsonl
 python cnn_classifier.py --load ../results/cnn_py_dataset_params.pth \
     --predict new_images/
 ```
+
+`--history FILE` records the training for the
+[viewer](#watching-a-network-learn); `--history-every N` sets the epochs
+between snapshots (default: about 50 snapshots in the run). Only the
+convolution filters are recorded, because the dense layers hold too many
+weights for a file a browser can open.
 
 The C build above reads only PPM (P6) images. For JPG, PNG and BMP, put
 [`stb_image.h`](https://github.com/nothings/stb) next to the source file and
@@ -264,7 +275,8 @@ CNN files cannot, and `simple_rnn_numpy.py` has no C version.
 
 Some programs can record their training and the viewer replays it: the
 perceptron, the 2-2-1 network, the multilayer perceptron, the deep network and
-the vanilla RNN (`rnn_numpy`) and LSTM/GRU (the CNN does not yet).
+the vanilla RNN (`rnn_numpy` and `simple_rnn_numpy.py`), LSTM/GRU and the
+CNN.
 
 ```sh
 cd multilayer
@@ -275,7 +287,9 @@ python mlp.py --activation tanh --history ../results/mlp_history.jsonl
 The other networks take the same two options, for example
 `./perceptron --history ../results/perceptron_history.jsonl`. The RNN records
 every epoch by default, and the viewer adds a grid of its recurrent weights
-(LSTM and GRU: one grid per gate).
+(LSTM and GRU: one grid per gate). For the CNN the viewer shows each
+convolution layer's filters as a grid, and validation loss and accuracy
+beside the training curves.
 
 Then open `viewer/index.html` in a browser, choose the history file or drop it
 on the page. No server, build or internet connection is needed;
