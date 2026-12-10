@@ -10,11 +10,12 @@ units and predictions are in the file's units.
 
 The learned parameters and test predictions are saved in the results folder
 (see common/results.py). --predict runs the models on a new series, and --load
-uses saved parameters instead of training. The parameter files differ from
-those of lstm_gru.c, because PyTorch arranges its weights differently. With
---history FILE, training of one model (--model lstm or --model gru) is also
-recorded for the viewer (see common/history.py); --history-every N sets the
-interval in epochs.
+uses saved parameters instead of training. --forecast N continues the series
+by N values, each predicted from the ones before. The parameter files differ
+from those of lstm_gru.c, because PyTorch arranges its weights differently.
+With --history FILE, training of one model (--model lstm or --model gru) is
+also recorded for the viewer (see common/history.py); --history-every N sets
+the interval in epochs.
 
 Requirements:
     pip install torch numpy matplotlib
@@ -27,6 +28,7 @@ Examples:
 
     python lstm_gru.py --model both --hidden-size 32 --sequence-length 50 --epochs 100
     python lstm_gru.py --data other.csv --train-ratio 0.8
+    python lstm_gru.py --model gru --forecast 50
     python lstm_gru.py --load ../results/gru_py_timeseries_params.txt \\
         --predict ../data/timeseries.csv
 
@@ -53,6 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    add_forecast_option,
     add_history_options,
     add_model_options,
     check_history_options,
@@ -65,6 +68,7 @@ from common.timeseries import (  # noqa: E402
     load_new_series,
     load_series,
     normalize_series,
+    save_forecast,
     save_series_predictions,
 )
 
@@ -315,6 +319,7 @@ def train_one_model(
     hidden_size: int = 8,
     sequence_length: int = 20,
     history: History = None,
+    forecast_steps: int = None,
 ):
     """
     Train and evaluate one architecture.
@@ -331,6 +336,7 @@ def train_one_model(
         hidden_size: hidden units
         sequence_length: input length
         history: History to record training in, or None
+        forecast_steps: values to forecast after the data, or None
 
     Returns:
         (model, mean, std, run name).
@@ -446,6 +452,9 @@ def train_one_model(
         predict_series(model, series, sequence_length, split, len(series)),
         mean, std
     )
+    if forecast_steps:
+        run_forecast(model, sequence_length, series, forecast_steps, mean, std,
+                     results.forecast_path(run))
 
     return model, mean, std, run
 
@@ -541,7 +550,46 @@ def load_params(path):
     )
 
 
-def run_prediction(model, sequence_length, mean, std, data, run):
+def run_forecast(model, sequence_length, series, steps, mean, std, path):
+    """
+    Forecast values after the end of a series and save them.
+
+    Purpose: the --forecast option.
+
+    Args:
+        model: trained model
+        sequence_length: input length
+        series: normalized series, at least sequence_length values
+        steps: number of values to forecast
+        mean: mean of the training data
+        std: standard deviation of the training data
+        path: CSV file to write
+    """
+
+    def predict_next(window):
+        """
+        Predict the value after one window.
+
+        Purpose: the step save_forecast repeats.
+
+        Args:
+            window: sequence_length normalized values
+
+        Returns:
+            The normalized next value.
+        """
+        return predict_series(
+            model, window, sequence_length, sequence_length,
+            sequence_length + 1
+        )[0]
+
+    save_forecast(
+        path, predict_next, series, sequence_length, steps, mean, std
+    )
+
+
+def run_prediction(model, sequence_length, mean, std, data, run,
+                   forecast_steps=None):
     """
     Run a trained model on a new series.
 
@@ -554,6 +602,7 @@ def run_prediction(model, sequence_length, mean, std, data, run):
         std: standard deviation of the training data
         data: CSV time series
         run: name of the run
+        forecast_steps: values to forecast after the series, or None
     """
 
     series = load_new_series(data, sequence_length, mean, std)
@@ -564,6 +613,9 @@ def run_prediction(model, sequence_length, mean, std, data, run):
         results.predictions_path(run, data),
         series, sequence_length, predictions, mean, std
     )
+    if forecast_steps:
+        run_forecast(model, sequence_length, series, forecast_steps, mean, std,
+                     results.forecast_path(run, data))
 
 
 def main():
@@ -591,6 +643,7 @@ def main():
     parser.add_argument("--sequence-length", type=positive_int, default=20)
     add_history_options(parser)
     add_model_options(parser)
+    add_forecast_option(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
     check_history_options(parser, args)
@@ -603,7 +656,7 @@ def main():
         model, sequence_length, mean, std = load_params(args.load)
         run_prediction(
             model, sequence_length, mean, std, args.predict,
-            results.loaded_run_name(args.load)
+            results.loaded_run_name(args.load), args.forecast
         )
         return
 
@@ -624,10 +677,12 @@ def main():
             history=History(
                 args.history, args.history_every or DEFAULT_HISTORY_EVERY
             ),
+            forecast_steps=args.forecast,
         )
         if args.predict:
             run_prediction(
-                model, args.sequence_length, mean, std, args.predict, run
+                model, args.sequence_length, mean, std, args.predict, run,
+                args.forecast
             )
 
 

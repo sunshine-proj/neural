@@ -5,6 +5,8 @@
  *     <run>_params.txt                    learned parameters
  *     <run>_predictions.csv               results on the training run's data
  *     <run>_on_<data>_predictions.csv     results on a --predict data set
+ *     <run>_forecast.csv, <run>_on_<data>_forecast.csv
+ *                                         --forecast values after the data
  * where <run> is <network>_<language>_<training data>.
  *
  * A parameter file is text with one entry per line, a name followed by its
@@ -32,6 +34,7 @@ void results_loaded_run_name(char *run, const char *params_path);
 void results_params_path(char *path, const char *run);
 void results_predictions_path(char *path, const char *run,
                               const char *data);
+void results_forecast_path(char *path, const char *run, const char *data);
 FILE *results_create(const char *path);
 void results_close(FILE *file, const char *path);
 

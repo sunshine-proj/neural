@@ -17,9 +17,10 @@ SGD, and global gradient clipping.
 
 The learned parameters and test predictions are saved in the results folder
 (see common/results.py). --predict runs the model on a new series, and --load
-uses saved parameters instead of training. With --history FILE, training is
-also recorded for the viewer (see common/history.py); --history-every N sets
-the epochs between snapshots.
+uses saved parameters instead of training. --forecast N continues the
+series by N values, each predicted from the ones before. With --history FILE,
+training is also recorded for the viewer (see common/history.py);
+--history-every N sets the epochs between snapshots.
 
 Requirements:
     pip install numpy matplotlib
@@ -30,6 +31,7 @@ Run:
     python simple_rnn_numpy.py --load ../results/simple_rnn_py_sine_params.txt \\
         --predict ../data/timeseries.csv
     python simple_rnn_numpy.py --history ../results/simple_rnn_history.jsonl
+    python simple_rnn_numpy.py --data ../data/timeseries.csv --forecast 50
 """
 
 import argparse
@@ -43,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    add_forecast_option,
     add_history_options,
     add_model_options,
     check_history_options,
@@ -54,6 +57,7 @@ from common.timeseries import (  # noqa: E402
     load_new_series,
     load_series,
     normalize_series,
+    save_forecast,
     save_series_predictions,
 )
 
@@ -360,7 +364,43 @@ def load_params(rnn, path):
     return params.number("mean"), params.number("std", 1e-300)
 
 
-def run_prediction(rnn, mean, std, data, run):
+def run_forecast(rnn, series, steps, mean, std, path):
+    """
+    Forecast values after the end of a series and save them.
+
+    Purpose: the --forecast option.
+
+    Args:
+        rnn: trained network
+        series: normalized series, at least SEQUENCE_LENGTH values
+        steps: number of values to forecast
+        mean: mean of the training data
+        std: standard deviation of the training data
+        path: CSV file to write
+    """
+
+    def predict_next(window):
+        """
+        Predict the value after one window.
+
+        Purpose: the step save_forecast repeats.
+
+        Args:
+            window: SEQUENCE_LENGTH normalized values
+
+        Returns:
+            The normalized next value.
+        """
+        return predict_series(
+            rnn, window, SEQUENCE_LENGTH, SEQUENCE_LENGTH + 1
+        )[0]
+
+    save_forecast(
+        path, predict_next, series, SEQUENCE_LENGTH, steps, mean, std
+    )
+
+
+def run_prediction(rnn, mean, std, data, run, forecast_steps=None):
     """
     Run a trained network on a new series.
 
@@ -372,6 +412,7 @@ def run_prediction(rnn, mean, std, data, run):
         std: standard deviation of the training data
         data: CSV time series
         run: name of the run
+        forecast_steps: values to forecast after the series, or None
     """
 
     series = load_new_series(data, SEQUENCE_LENGTH, mean, std)
@@ -380,6 +421,9 @@ def run_prediction(rnn, mean, std, data, run):
         results.predictions_path(run, data),
         series, SEQUENCE_LENGTH, predictions, mean, std
     )
+    if forecast_steps:
+        run_forecast(rnn, series, forecast_steps, mean, std,
+                     results.forecast_path(run, data))
 
 
 def parse_arguments():
@@ -397,6 +441,7 @@ def parse_arguments():
     parser.add_argument("--train-ratio", type=float, default=0.8)
     parser.add_argument("--epochs", type=positive_int, default=30)
     add_model_options(parser)
+    add_forecast_option(parser)
     add_history_options(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
@@ -491,6 +536,9 @@ def run_training(rnn, args):
         results.predictions_path(run), series, split,
         predict_series(rnn, series, split, len(series)), mean, std
     )
+    if args.forecast:
+        run_forecast(rnn, series, args.forecast, mean, std,
+                     results.forecast_path(run))
 
     # Plot one held-out sequence and the model's next-step predictions.
     sample_x = X_test[0]
@@ -532,7 +580,7 @@ def main():
         mean, std, run = run_training(rnn, args)
 
     if args.predict:
-        run_prediction(rnn, mean, std, args.predict, run)
+        run_prediction(rnn, mean, std, args.predict, run, args.forecast)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,9 @@ import argparse
 import sys
 from pathlib import Path
 
+# Largest number of values the --forecast option may ask for.
+MAX_FORECAST_STEPS = 100_000
+
 
 def positive_int(text):
     """
@@ -48,6 +51,45 @@ def add_model_options(parser):
     )
 
 
+def forecast_steps(text):
+    """
+    Parse the value of --forecast.
+
+    Purpose: argparse type that accepts 1 to MAX_FORECAST_STEPS values.
+
+    Args:
+        text: argument as typed by the user.
+
+    Returns:
+        The number of values to forecast.
+
+    Raises:
+        argparse.ArgumentTypeError: if the value is out of range.
+    """
+    steps = positive_int(text)
+    if steps > MAX_FORECAST_STEPS:
+        raise argparse.ArgumentTypeError(
+            f"at most {MAX_FORECAST_STEPS} values: {text}"
+        )
+    return steps
+
+
+def add_forecast_option(parser):
+    """
+    Add the --forecast option.
+
+    Purpose: every next-value predictor offers it in the same way.
+
+    Args:
+        parser: argparse parser of the program.
+    """
+    parser.add_argument(
+        "--forecast", type=forecast_steps, metavar="N",
+        help="forecast N values after the end of the data, each from the "
+             "ones before"
+    )
+
+
 def add_history_options(parser):
     """
     Add the --history and --history-every options.
@@ -87,7 +129,7 @@ def check_load_options(parser, args, aliases=()):
     Reject options that make no sense with --load.
 
     Purpose: a loaded model is not trained, so training options would be
-    silently ignored.
+    silently ignored. --forecast is allowed: it continues the --predict data.
 
     Args:
         parser: argparse parser of the program.
@@ -98,5 +140,6 @@ def check_load_options(parser, args, aliases=()):
         return
     options = {word.split("=")[0] for word in sys.argv[1:]
                if word.startswith("--")}
-    if options - {"--load", "--predict", *aliases} or not args.predict:
+    allowed = {"--load", "--predict", "--forecast", *aliases}
+    if options - allowed or not args.predict:
         parser.error("use --load together with --predict only")

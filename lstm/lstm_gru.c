@@ -14,9 +14,10 @@
  *
  * The learned parameters and test predictions are saved in ../results (see
  * ../common/results.h). --predict runs the models on a new series, and --load
- * uses saved parameters instead of training. The parameter files differ from
- * those of lstm_gru.py, because PyTorch arranges its weights differently.
- * With --history FILE, training of one model (--model lstm or --model gru) is
+ * uses saved parameters instead of training. --forecast N continues the
+ * series by N values, each predicted from the ones before. The parameter
+ * files differ from those of lstm_gru.py, because PyTorch arranges its
+ * weights differently. With --history FILE, training of one model (--model lstm or --model gru) is
  * also recorded for the viewer in ../viewer (see ../common/history.h);
  * --history-every N sets the interval in epochs.
  *
@@ -33,6 +34,7 @@
  *     ./lstm_gru --model both --hidden-size 32 --sequence-length 50 --epochs 100
  *     ./lstm_gru --grad-check          (compare BPTT with numerical gradients)
  *     ./lstm_gru --data other.csv --train-ratio 0.8
+ *     ./lstm_gru --model gru --forecast 50
  *     ./lstm_gru --load ../results/gru_c_timeseries_params.txt \
  *         --predict ../data/timeseries.csv
  *
@@ -851,6 +853,47 @@ static void save_predictions(Network *m, const double *series, int count,
 }
 
 /*
+ * Predict the value after one window.
+ *
+ * Purpose: the step timeseries_save_forecast repeats for --forecast.
+ *
+ * Parameters:
+ *   model  - the Network
+ *   window - seq_len normalized values
+ *
+ * Returns: the normalized next value.
+ */
+static double predict_next(void *model, const double *window)
+{
+    return network_forward(model, window);
+}
+
+/*
+ * Forecast values after the end of a series and save them.
+ *
+ * Purpose: the --forecast option.
+ *
+ * Parameters:
+ *   m      - trained network
+ *   series - normalized series, at least seq_len values
+ *   count  - length of the series
+ *   steps  - number of values to forecast
+ *   scaler - restores the original scale
+ *   run    - name of the run
+ *   data   - the --predict file, or NULL for the training data
+ */
+static void run_forecast(Network *m, const double *series, int count,
+                         int steps, const Scaler *scaler, const char *run,
+                         const char *data)
+{
+    char path[RESULTS_PATH_SIZE];
+
+    results_forecast_path(path, run, data);
+    timeseries_save_forecast(path, predict_next, m, series, count, m->seq_len,
+                             steps, scaler);
+}
+
+/*
  * Save the sizes, normalization, weights and biases.
  *
  * Purpose: let a later run use the model with --load.
@@ -937,9 +980,10 @@ static void load_params(Network *m, Scaler *scaler, const char *path)
  *   scaler - normalization of the training data
  *   data   - CSV time series
  *   run    - name of the run
+ *   forecast_steps - values to forecast after the series, or 0 for none
  */
 static void run_prediction(Network *m, const Scaler *scaler, const char *data,
-                           const char *run)
+                           const char *run, int forecast_steps)
 {
     int count;
     double *series = timeseries_load_new(data, m->seq_len, scaler, &count);
@@ -947,6 +991,8 @@ static void run_prediction(Network *m, const Scaler *scaler, const char *data,
 
     results_predictions_path(path, run, data);
     save_predictions(m, series, count, m->seq_len, count + 1, scaler, path);
+    if (forecast_steps)
+        run_forecast(m, series, count, forecast_steps, scaler, run, data);
     free(series);
 }
 
@@ -966,8 +1012,8 @@ static void usage(const char *program)
             "          [--hidden-size N] [--sequence-length N] [--grad-check]\n"
             "          [--data FILE.csv] [--train-ratio X]\n"
             "          [--history FILE.jsonl [--history-every N]]\n"
-            "          [--predict FILE.csv]\n"
-            "       %s --load PARAMS --predict FILE.csv\n",
+            "          [--predict FILE.csv] [--forecast N]\n"
+            "       %s --load PARAMS --predict FILE.csv [--forecast N]\n",
             program, program);
 }
 
@@ -992,6 +1038,7 @@ int main(int argc, char **argv)
     const char *data_file = TIMESERIES_DEFAULT_FILE;
     const char *load_path = NULL;
     const char *predict_path = NULL;
+    int forecast_steps = 0;
     int training_option = 0;
     const char *history_path = NULL;
     int history_every = 0;
@@ -999,7 +1046,8 @@ int main(int argc, char **argv)
     for (int a = 1; a < argc; a++) {
         const char *name = argv[a];
 
-        if (strcmp(name, "--load") != 0 && strcmp(name, "--predict") != 0)
+        if (strcmp(name, "--load") != 0 && strcmp(name, "--predict") != 0
+            && strcmp(name, "--forecast") != 0)
             training_option = 1;
         if (strcmp(name, "--grad-check") == 0) {
             check_only = 1;
@@ -1015,6 +1063,9 @@ int main(int argc, char **argv)
             load_path = value;
         else if (strcmp(name, "--predict") == 0)
             predict_path = value;
+        else if (strcmp(name, "--forecast") == 0)
+            forecast_steps = (int)cli_number(name, value, 1,
+                                             TIMESERIES_MAX_FORECAST);
         else if (strcmp(name, "--model") == 0) {
             int both = strcmp(value, "both") == 0;
             run_lstm = both || strcmp(value, "lstm") == 0;
@@ -1062,7 +1113,7 @@ int main(int argc, char **argv)
                 "lstm or --model gru, without --grad-check\n");
         return EXIT_FAILURE;
     }
-    if (check_only && predict_path) {
+    if (check_only && (predict_path || forecast_steps)) {
         fprintf(stderr, "--grad-check does not train a model to predict\n");
         return EXIT_FAILURE;
     }
@@ -1074,7 +1125,7 @@ int main(int argc, char **argv)
 
         load_params(&model, &scaler, load_path);
         results_loaded_run_name(run, load_path);
-        run_prediction(&model, &scaler, predict_path, run);
+        run_prediction(&model, &scaler, predict_path, run, forecast_steps);
         network_free(&model);
         return EXIT_SUCCESS;
     }
@@ -1145,8 +1196,12 @@ int main(int argc, char **argv)
             results_predictions_path(path, run, NULL);
             save_predictions(&model, series, count, split, count, &scaler,
                              path);
+            if (forecast_steps)
+                run_forecast(&model, series, count, forecast_steps, &scaler,
+                             run, NULL);
             if (predict_path)
-                run_prediction(&model, &scaler, predict_path, run);
+                run_prediction(&model, &scaler, predict_path, run,
+                               forecast_steps);
         }
 
         network_free(&model);

@@ -110,6 +110,29 @@ void results_params_path(char *path, const char *run)
 }
 
 /*
+ * Build the path of a results file about some data.
+ *
+ * Purpose: shared by the predictions and forecast files, which are named the
+ * same way.
+ *
+ * Parameters:
+ *   path - receives the path, RESULTS_PATH_SIZE bytes
+ *   run  - name of the run
+ *   data - new data set that was used, or NULL for the training run
+ *   kind - last part of the name, such as "predictions"
+ */
+static void data_results_path(char *path, const char *run, const char *data,
+                              const char *kind)
+{
+    char stem[RESULTS_PATH_SIZE] = "";
+
+    if (data)
+        file_stem(data, stem);
+    check_length(snprintf(path, RESULTS_PATH_SIZE, "%s/%s%s%s_%s.csv",
+                          RESULTS_DIR, run, data ? "_on_" : "", stem, kind));
+}
+
+/*
  * Build the path of a predictions file.
  *
  * Purpose: one naming rule for all networks.
@@ -121,13 +144,22 @@ void results_params_path(char *path, const char *run)
  */
 void results_predictions_path(char *path, const char *run, const char *data)
 {
-    char stem[RESULTS_PATH_SIZE] = "";
+    data_results_path(path, run, data, "predictions");
+}
 
-    if (data)
-        file_stem(data, stem);
-    check_length(snprintf(path, RESULTS_PATH_SIZE,
-                          "%s/%s%s%s_predictions.csv",
-                          RESULTS_DIR, run, data ? "_on_" : "", stem));
+/*
+ * Build the path of a forecast file.
+ *
+ * Purpose: one naming rule for the --forecast option of all networks.
+ *
+ * Parameters:
+ *   path - receives the path, RESULTS_PATH_SIZE bytes
+ *   run  - name of the run
+ *   data - new data set that was continued, or NULL for the training data
+ */
+void results_forecast_path(char *path, const char *run, const char *data)
+{
+    data_results_path(path, run, data, "forecast");
 }
 
 /*

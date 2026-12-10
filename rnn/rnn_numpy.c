@@ -16,9 +16,10 @@
  *
  * The learned parameters and test predictions are saved in ../results (see
  * ../common/results.h). --predict runs the model on a new series, and --load
- * uses saved parameters instead of training. With --history FILE, training is
- * also recorded for the viewer in ../viewer (see ../common/history.h);
- * --history-every N sets the interval in epochs.
+ * uses saved parameters instead of training. --forecast N continues the
+ * series by N values, each predicted from the ones before. With --history
+ * FILE, training is also recorded for the viewer in ../viewer (see
+ * ../common/history.h); --history-every N sets the interval in epochs.
  *
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra rnn_numpy.c ../common/timeseries.c \
@@ -29,6 +30,7 @@
  *     ./rnn_numpy
  *     ./rnn_numpy --data ../data/timeseries.csv --train-ratio 0.9 --epochs 10
  *     ./rnn_numpy --history ../results/rnn_history.jsonl
+ *     ./rnn_numpy --data ../data/timeseries.csv --forecast 50
  *     ./rnn_numpy --csv predictions.csv    (also save them to a chosen file)
  *     ./rnn_numpy --load ../results/rnn_c_synthetic_params.txt \
  *         --predict ../data/timeseries.csv
@@ -504,6 +506,25 @@ static void save_predictions(RNN *rnn, const double *series, int count,
 }
 
 /*
+ * Predict the value after one window.
+ *
+ * Purpose: the step timeseries_save_forecast repeats for --forecast.
+ *
+ * Parameters:
+ *   model  - the RNN
+ *   window - WINDOW normalized values
+ *
+ * Returns: the normalized next value.
+ */
+static double predict_next(void *model, const double *window)
+{
+    RNN *rnn = model;
+
+    rnn_forward(rnn, window);
+    return rnn->y[WINDOW - 1];
+}
+
+/*
  * Save the normalization, weights and biases.
  *
  * Purpose: let a later run use the model with --load.
@@ -570,9 +591,10 @@ static void load_params(RNN *rnn, Scaler *scaler, const char *path)
  *   scaler - normalization of the training data
  *   data   - CSV time series
  *   run    - name of the run
+ *   forecast_steps - values to forecast after the series, or 0 for none
  */
 static void run_prediction(RNN *rnn, const Scaler *scaler, const char *data,
-                           const char *run)
+                           const char *run, int forecast_steps)
 {
     int count;
     double *series = timeseries_load_new(data, WINDOW, scaler, &count);
@@ -580,6 +602,11 @@ static void run_prediction(RNN *rnn, const Scaler *scaler, const char *data,
 
     results_predictions_path(path, run, data);
     save_predictions(rnn, series, count, WINDOW, count + 1, scaler, path);
+    if (forecast_steps) {
+        results_forecast_path(path, run, data);
+        timeseries_save_forecast(path, predict_next, rnn, series, count,
+                                 WINDOW, forecast_steps, scaler);
+    }
     free(series);
 }
 
@@ -643,6 +670,7 @@ static int gradient_check(RNN *rnn, const double *series)
  *   csv_path    - extra file for the test predictions, or NULL
  *   history_path  - file to record training in, or NULL for none
  *   history_every - epochs between snapshots, or 0 for the default
+ *   forecast_steps - values to forecast after the data, or 0 for none
  *   check_only  - 1 to check gradients instead of training
  *   run         - receives the name of the run, RESULTS_PATH_SIZE bytes
  *
@@ -651,7 +679,7 @@ static int gradient_check(RNN *rnn, const double *series)
 static int run_training(RNN *rnn, Scaler *scaler, const char *data_path,
                         double train_ratio, int epochs, const char *csv_path,
                         const char *history_path, int history_every,
-                        int check_only, char *run)
+                        int forecast_steps, int check_only, char *run)
 {
     History history = {0};
     int count;
@@ -691,6 +719,11 @@ static int run_training(RNN *rnn, Scaler *scaler, const char *data_path,
         save_params(rnn, scaler, run);
         results_predictions_path(path, run, NULL);
         save_predictions(rnn, series, count, split, count, scaler, path);
+        if (forecast_steps) {
+            results_forecast_path(path, run, NULL);
+            timeseries_save_forecast(path, predict_next, rnn, series, count,
+                                     WINDOW, forecast_steps, scaler);
+        }
     }
 
     free(series);
@@ -719,6 +752,7 @@ int main(int argc, char **argv)
     int history_every = 0;
     const char *load_path = NULL;
     const char *predict_path = NULL;
+    int forecast_steps = 0;
     int training_option = 0;
 
     for (int a = 1; a < argc; a++) {
@@ -731,6 +765,11 @@ int main(int argc, char **argv)
         }
         if (strcmp(name, "--predict") == 0 && has_value) {
             predict_path = argv[++a];
+            continue;
+        }
+        if (strcmp(name, "--forecast") == 0 && has_value) {
+            forecast_steps = (int)cli_number(name, argv[++a], 1,
+                                             TIMESERIES_MAX_FORECAST);
             continue;
         }
 
@@ -754,8 +793,9 @@ int main(int argc, char **argv)
                     "Usage: %s [--data FILE.csv] [--train-ratio X]\n"
                     "          [--epochs N] [--csv FILE] [--grad-check]\n"
                     "          [--history FILE.jsonl [--history-every N]]\n"
-                    "          [--predict FILE.csv]\n"
-                    "       %s --load PARAMS --predict FILE.csv\n",
+                    "          [--predict FILE.csv] [--forecast N]\n"
+                    "       %s --load PARAMS --predict FILE.csv "
+                    "[--forecast N]\n",
                     argv[0], argv[0]);
             return EXIT_FAILURE;
         }
@@ -773,7 +813,7 @@ int main(int argc, char **argv)
                 "a history\n");
         return EXIT_FAILURE;
     }
-    if (check_only && predict_path) {
+    if (check_only && (predict_path || forecast_steps)) {
         fprintf(stderr, "--grad-check does not train a model to predict\n");
         return EXIT_FAILURE;
     }
@@ -786,12 +826,12 @@ int main(int argc, char **argv)
         load_params(&rnn, &scaler, load_path);
         results_loaded_run_name(run, load_path);
     } else if (!run_training(&rnn, &scaler, data_path, train_ratio, epochs,
-                             csv_path, history_path, history_every, check_only,
-                             run)) {
+                             csv_path, history_path, history_every,
+                             forecast_steps, check_only, run)) {
         return EXIT_FAILURE;
     }
 
     if (predict_path)
-        run_prediction(&rnn, &scaler, predict_path, run);
+        run_prediction(&rnn, &scaler, predict_path, run, forecast_steps);
     return EXIT_SUCCESS;
 }

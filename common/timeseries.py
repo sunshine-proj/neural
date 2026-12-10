@@ -169,6 +169,39 @@ def save_series_predictions(path, series, first, predictions, mean, std):
         print(f"Next value after the data: {predictions[-1]:.6f}")
 
 
+def save_forecast(path, predict_next, series, window, steps, mean, std):
+    """
+    Forecast values after the end of a series and save them as CSV.
+
+    Purpose: the --forecast option. Each forecast value joins the input
+    window of the next step, so later values rest on earlier forecasts and
+    errors can grow with every step. The file has the columns index,forecast,
+    where index continues the positions of the series, and the values are in
+    the units of the data. The last forecast is also printed.
+
+    Args:
+        path: CSV file to write.
+        predict_next: function that takes `window` normalized values and
+            returns the normalized value that follows them.
+        series: normalized series, at least `window` values.
+        window: values in one input of the model.
+        steps: number of values to forecast, at least 1.
+        mean: restores the original scale.
+        std: restores the original scale.
+    """
+    # The last window of the series, followed by the forecasts.
+    values = list(series[-window:])
+    for _ in range(steps):
+        values.append(float(predict_next(np.asarray(values[-window:]))))
+
+    forecasts = np.asarray(values[window:]) * std + mean
+    rows = [[len(series) + i, f"{value:.8f}"]
+            for i, value in enumerate(forecasts)]
+    save_csv(path, ["index", "forecast"], rows)
+    print(f"Forecast of {steps} values after the data, "
+          f"the last: {forecasts[-1]:.6f}")
+
+
 def load_change_windows(path, window, train_ratio):
     """
     Load a series and turn it into classification samples.

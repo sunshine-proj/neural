@@ -43,7 +43,17 @@ gcc -std=c99 -O2 -Wall -Wextra perceptron.c ../common/logic.c \
 ./perceptron --logic ../data/or.csv
 python perceptron.py
 python perceptron.py --logic ../data/or.csv
+python perceptron.py --predict ../data/and_test.csv
 ```
+
+**`--predict FILE`** classifies new rows with the perceptron, just trained or
+given with `--load`. FILE holds `x1,x2` or `x1,x2,target` rows (header
+optional, every row the same width), with inputs from 0 to 1 and targets of 0
+or 1. The program writes `results/<run>_on_<FILE>_predictions.csv`, such as
+`perceptron_c_and_on_and_test_predictions.csv`, with the columns
+`x1,x2,real_class,predicted_class,output`, where `output` is the weighted sum
+before the step function: class 1 when it is above 0. It then prints the
+accuracy, or `Classified N rows (no targets given)` when FILE has no targets.
 
 ### 2-2-1 XOR network
 
@@ -56,7 +66,13 @@ gcc -std=c99 -O2 -Wall -Wextra xor_2_2_1.c ../common/logic.c \
 ./xor_2_2_1 --seed 3                  # different initial weights
 python xor_2_2_1.py
 python xor_2_2_1.py --logic ../data/and.csv
+python xor_2_2_1.py --predict ../data/xor_test.csv
 ```
+
+**`--predict FILE`** works as for the perceptron: `x1,x2` or `x1,x2,target`
+rows, inputs from 0 to 1. Here `output` is the sigmoid output of the network,
+from 0 to 1, and the class is 1 when it is 0.5 or more. The accuracy is
+printed when FILE has targets.
 
 ### Multilayer perceptron
 
@@ -92,6 +108,22 @@ Options (C and Python):
 With ReLU, XOR often fails to train because some initial weights get stuck. Use
 `--activation tanh`, or try another `--seed`.
 
+**`--predict FILE`** reads FILE the way the model learned, and the program
+cannot tell the two kinds of file apart, so give the right one:
+
+- **Logic model** (XOR or `--logic`): `x1,x2` or `x1,x2,target` rows with
+  inputs from 0 to 1, as for the perceptron. `output` is the probability of
+  class 1; the class is 1 from 0.5. The accuracy is printed when FILE has
+  targets.
+- **Time-series model** (`--data`): FILE is a time series. Its changes are
+  divided by the scale learned in training, and every window of `--window`
+  changes (taken from the model) is classified as `rise` or `no rise`,
+  including the last window, which forecasts the change after the end of the
+  file. FILE needs more values than the window. The columns are
+  `index,real_class,predicted_class,probability`; the program prints the
+  accuracy on the windows whose next change is known and the forecast, for
+  example `Next value after the data: rise`.
+
 ### Deep network
 
 ```sh
@@ -112,6 +144,19 @@ network has one output instead of two. `--history` and `--history-every` work
 as for the multilayer perceptron (100 snapshots for logic, every epoch with
 `--data`).
 
+**`--predict FILE`** follows the multilayer perceptron, with these
+differences:
+
+- **Default XOR and AND model**: two outputs, so FILE holds `x1,x2` or
+  `x1,x2,xor,and` rows. A file with one target column, such as
+  `data/xor_test.csv`, is rejected. The prediction file has one
+  `real_class`, `predicted_class` and `output` column per output
+  (`real_class1`, `real_class2`, ...), and the accuracy counts every output.
+- **`--logic` model**: one output, so `x1,x2` or `x1,x2,target` rows.
+- **Time-series model**: three classes, `rise`, `fall` and `flat`, where
+  `flat` uses the threshold learned in training. The columns are
+  `index,real_class,predicted_class,p_rise,p_fall`.
+
 ### Vanilla RNN
 
 ```sh
@@ -125,6 +170,7 @@ python rnn_numpy.py --data ../data/timeseries.csv --epochs 5
 python simple_rnn_numpy.py             # second, Python-only example
 python simple_rnn_numpy.py --data ../data/timeseries.csv --epochs 5
 python simple_rnn_numpy.py --history ../results/simple_rnn_history.jsonl
+./rnn_numpy --data ../data/timeseries.csv --forecast 50
 ```
 
 | Option | Meaning | Default |
@@ -136,9 +182,41 @@ python simple_rnn_numpy.py --history ../results/simple_rnn_history.jsonl
 | `--grad-check` | verify gradients, no training (C only) | off |
 | `--history FILE` | record training for the [viewer](#watching-a-network-learn) | none |
 | `--history-every N` | epochs between snapshots; needs `--history` | 1 |
+| `--forecast N` | forecast N values after the data, 1 to 100000; see below | none |
 
 The Python programs take much longer than the C one on large files. Both show
 a plot at the end if a display is available.
+
+**`--predict FILE`** runs the network on another time series. The values are
+normalized with the mean and standard deviation of the training data, then
+every value is predicted from the 20 values before it (25 for
+`simple_rnn_numpy.py`), so FILE needs at least that many values. The last row
+is the forecast of the value after the end of the file. The columns are
+`index,value,real_next_value,predicted_next_value`, in the units of FILE. The
+program prints the mean squared error on the values it could check and the
+forecast, for example `Next value after the data: -0.766627`. A model trained
+on the synthetic series can also be used on a CSV file.
+
+**`--forecast N`** continues a series by N values, one after another. The
+first value is predicted from the last 20 values of the series (25 for
+`simple_rnn_numpy.py`). Each forecast value then joins the window, and the
+oldest value leaves it, to predict the next one. From the second value on,
+the network therefore builds on its own forecasts instead of real data, so
+errors can grow with every step.
+
+- After training, the program continues the training data file (all of it,
+  training and test part, or the synthetic series) into
+  `results/<run>_forecast.csv`, such as `rnn_c_timeseries_forecast.csv`.
+- With `--predict FILE`, also with `--load`, it continues FILE as well, into
+  `results/<run>_on_<FILE>_forecast.csv`.
+
+A forecast file has the columns `index,forecast`. `index` continues the
+positions of the series (the first forecast after a file of 10000 values has
+index 10000), and the values are in the units of the data. The program prints
+the last forecast, for example
+`Forecast of 50 values after the data, the last: -0.776036`. The first
+forecast value equals the last row of the `--predict` predictions file.
+`--forecast` cannot be combined with `--grad-check`.
 
 ### LSTM and GRU
 
@@ -149,6 +227,7 @@ gcc -std=c99 -O2 -Wall -Wextra lstm_gru.c ../common/timeseries.c \
 ./lstm_gru                             # train both models
 ./lstm_gru --model gru --epochs 10
 ./lstm_gru --model gru --history ../results/gru_history.jsonl
+./lstm_gru --model gru --forecast 50
 python lstm_gru.py
 python lstm_gru.py --model lstm --data ../data/timeseries.csv
 ```
@@ -166,6 +245,22 @@ python lstm_gru.py --model lstm --data ../data/timeseries.csv
 | `--grad-check` | verify gradients, no training (C only) | off |
 | `--history FILE` | record training for the [viewer](#watching-a-network-learn); needs `--model lstm` or `gru` | none |
 | `--history-every N` | epochs between snapshots; needs `--history` | 1 |
+| `--forecast N` | forecast N values after the data, 1 to 100000; see below | none |
+
+**`--predict FILE`** works as for the vanilla RNN: FILE is a time series,
+normalized with the training mean and standard deviation, every value is
+predicted from the `--sequence-length` values before it, and the last row is
+the forecast after the end of the file. FILE needs at least
+`--sequence-length` values. The columns and the printed error and forecast are
+the same. With `--load`, the architecture, hidden size and sequence length
+come from the parameter file. While training with `--model both`, both models
+predict, each into its own file (`lstm_c_timeseries_on_<FILE>_predictions.csv`
+and `gru_c_timeseries_on_<FILE>_predictions.csv`).
+
+**`--forecast N`** works as for the vanilla RNN, with a window of
+`--sequence-length` values (with `--load`, the length saved in the parameter
+file). With `--model both`, each model writes its own forecast, such as
+`lstm_c_timeseries_forecast.csv` and `gru_c_timeseries_forecast.csv`.
 
 ### Convolutional network (image classification)
 
@@ -210,8 +305,16 @@ Both versions also accept `--batch-size`, `--learning-rate` and `--output`
 `--workers`. `--model` still works as another name for `--load`. The two model
 file formats are not interchangeable.
 
-`--predict` takes one image or a folder, searched with its subfolders. Images
-inside a folder named after a class count towards the reported accuracy.
+**`--predict PATH`** classifies one image or every image in a folder and its
+subfolders (`.ppm`, `.jpg`, `.jpeg`, `.png`, `.bmp`; only `.ppm` in the C build
+without `-DUSE_STB`). Each image is resized to 32×32 first. The results go to
+`results/<run>_on_<PATH>_predictions.csv` with the columns
+`image,real_class,predicted_class`, then the probability of each class. An
+image counts as labelled when a folder on its path is named after a class
+(the one nearest the file wins); `real_class` is empty otherwise. The accuracy
+on the labelled images is printed. For a single image the program also prints
+every class with its probability, most likely first. After training, the
+`validation` folder is classified the same way into `<run>_predictions.csv`.
 
 ## Saving, loading and predicting
 
@@ -223,8 +326,9 @@ accepts the same two options:
 | `--predict FILE` | run the model on a new data set |
 | `--load PARAMS` | use saved parameters instead of training |
 
-`--load` needs `--predict` and takes no training options. `--predict` can also
-be given while training.
+`--load` needs `--predict` and takes no training options; the next-value
+predictors also accept `--forecast` with it. `--predict` can also be given
+while training.
 
 ```sh
 cd multilayer
@@ -241,8 +345,11 @@ A run is named after the network, the language and the training data, such as
 | `<run>_params.txt` | learned parameters and the settings needed to use them (CNN: `.bin` or `.pth`) |
 | `<run>_predictions.csv` | results on the training table, the test part of the series or the validation images |
 | `<run>_on_<data>_predictions.csv` | results on the `--predict` data |
+| `<run>_forecast.csv`, `<run>_on_<data>_forecast.csv` | `--forecast` values after the training data or the `--predict` data (RNN, LSTM, GRU) |
 
-The file given to `--predict` must match what the model learned:
+The file given to `--predict` must match what the model learned. Each
+network's section above describes exactly what it reads, writes and prints;
+in short:
 
 - **Logic models** read `x1,x2` or `x1,x2,target` rows. Inputs may be any
   number from 0 to 1. Accuracy is printed when targets are present. The deep

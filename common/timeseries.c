@@ -282,6 +282,47 @@ void timeseries_save_predictions(const char *path, const double *series,
 }
 
 /*
+ * Forecast values after the end of a series and save them as CSV.
+ *
+ * Purpose: the --forecast option. Each forecast value joins the input window
+ * of the next step, so later values rest on earlier forecasts and errors can
+ * grow with every step. The file has the columns index,forecast, where index
+ * continues the positions of the series, and the values are in the units of
+ * the data. The last forecast is also printed.
+ *
+ * Parameters:
+ *   path         - CSV file to write
+ *   predict_next - predicts the value after a window, see NextValueFunction
+ *   model        - trained model, passed on to predict_next
+ *   series       - normalized series, at least `window` values
+ *   count        - length of the series
+ *   window       - values in one input of the model
+ *   steps        - number of values to forecast, at least 1
+ *   scaler       - restores the original scale
+ */
+void timeseries_save_forecast(const char *path, NextValueFunction predict_next,
+                              void *model, const double *series, int count,
+                              int window, int steps, const Scaler *scaler)
+{
+    /* The last window of the series, followed by the forecasts. */
+    double *values = resize_doubles(NULL, window + steps);
+    FILE *file = results_create(path);
+
+    memcpy(values, series + count - window, (size_t)window * sizeof(double));
+    fprintf(file, "index,forecast\n");
+    for (int i = 0; i < steps; i++) {
+        values[window + i] = predict_next(model, values + i);
+        fprintf(file, "%d,%.8f\n", count + i,
+                scaler_restore(scaler, values[window + i]));
+    }
+    results_close(file, path);
+
+    printf("Forecast of %d values after the data, the last: %.6f\n", steps,
+           scaler_restore(scaler, values[window + steps - 1]));
+    free(values);
+}
+
+/*
  * Load a series and turn it into classification samples.
  *
  * Purpose: feedforward networks have no memory, so they are shown a sliding

@@ -5,6 +5,8 @@ Programs write into the project's results folder:
     <run>_params.txt                    learned parameters
     <run>_predictions.csv               results on the training run's data
     <run>_on_<data>_predictions.csv     results on a --predict data set
+    <run>_forecast.csv, <run>_on_<data>_forecast.csv
+                                        --forecast values after the data
 where <run> is <network>_<language>_<training data>.
 
 A parameter file is text with one entry per line, a name followed by its
@@ -54,6 +56,25 @@ def loaded_run_name(path):
     return stem[:-len("_params")] if stem.endswith("_params") else stem
 
 
+def data_results_path(run, data, kind):
+    """
+    Build the path of a results file about some data.
+
+    Purpose: shared by the predictions and forecast files, which are named
+    the same way.
+
+    Args:
+        run: name of the run.
+        data: new data set that was used, or None for the training run.
+        kind: last part of the name, such as "predictions".
+
+    Returns:
+        Path inside the results folder.
+    """
+    suffix = f"_on_{Path(data).stem}" if data else ""
+    return RESULTS_DIR / f"{run}{suffix}_{kind}.csv"
+
+
 def predictions_path(run, data=None):
     """
     Build the path of a predictions file.
@@ -67,8 +88,23 @@ def predictions_path(run, data=None):
     Returns:
         Path inside the results folder.
     """
-    suffix = f"_on_{Path(data).stem}" if data else ""
-    return RESULTS_DIR / f"{run}{suffix}_predictions.csv"
+    return data_results_path(run, data, "predictions")
+
+
+def forecast_path(run, data=None):
+    """
+    Build the path of a forecast file.
+
+    Purpose: one naming rule for the --forecast option of all networks.
+
+    Args:
+        run: name of the run.
+        data: new data set that was continued, or None for the training data.
+
+    Returns:
+        Path inside the results folder.
+    """
+    return data_results_path(run, data, "forecast")
 
 
 def save_csv(path, header, rows):

@@ -14,6 +14,13 @@
 /* Largest number of observations accepted from one file. */
 #define TIMESERIES_MAX_VALUES 10000000
 
+/* Largest number of values the --forecast option may ask for. */
+#define TIMESERIES_MAX_FORECAST 100000
+
+/* Predicts the normalized value that follows `window` normalized values,
+ * where the window length is fixed by the model. */
+typedef double (*NextValueFunction)(void *model, const double *window);
+
 /* Offset and scale that map a series to zero mean and unit variance. */
 typedef struct {
     double mean;
@@ -44,6 +51,9 @@ void timeseries_save_predictions(const char *path, const double *series,
                                  int count, int first,
                                  const double *predictions,
                                  int prediction_count, const Scaler *scaler);
+void timeseries_save_forecast(const char *path, NextValueFunction predict_next,
+                              void *model, const double *series, int count,
+                              int window, int steps, const Scaler *scaler);
 void change_set_free(ChangeSet *set);
 
 #endif
