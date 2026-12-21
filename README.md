@@ -8,7 +8,7 @@ Each network's folder also holds an HTML guide to its mathematics.
 | `single_perceptron/` | Perceptron | AND gate | no |
 | `dual_perceptron/` | 2-2-1 network | XOR | no |
 | `multilayer/` | Multilayer perceptron | XOR | classify: rise or not |
-| `deep_nn/` | Deep network | XOR and AND | classify: rise, fall or flat |
+| `deep_nn/` | Deep network | XOR and AND | classify: rise, fall or flat; or predict next value |
 | `rnn/` | Vanilla RNN | predict a synthetic series | predict next value |
 | `lstm/` | LSTM and GRU | predict `data/timeseries.csv` | predict next value |
 | `convolutional_nn/` | CNN | classify images in 3 classes | no |
@@ -132,10 +132,12 @@ gcc -std=c99 -O2 -Wall -Wextra dnn.c ../common/timeseries.c ../common/logic.c \
     ../common/results.c ../common/cli.c ../common/history.c -o dnn -lm
 ./dnn                                  # learn XOR and AND
 ./dnn --data ../data/timeseries.csv    # classify a time series
+./dnn --data ../data/timeseries.csv --forecast 10   # predict its values
 ./dnn --logic ../data/or.csv
 python dnn.py
 python dnn.py --logic ../data/or.csv
 python dnn.py --data ../data/timeseries.csv
+python dnn.py --data ../data/timeseries.csv --forecast 10
 ```
 
 Options (C and Python): `--seed`, `--logic`, `--data`, `--window`, `--epochs`
@@ -156,6 +158,24 @@ differences:
 - **Time-series model**: three classes, `rise`, `fall` and `flat`, where
   `flat` uses the threshold learned in training. The columns are
   `index,real_class,predicted_class,p_rise,p_fall`.
+- **Next-value model** (trained with `--forecast`): predicts values, as the
+  vanilla RNN does, with the same columns and printed error. FILE needs more
+  values than the window.
+
+**`--forecast N`** (1 to 100000), together with `--data`, trains a different
+network: instead of a class, its single linear output is the size of the next
+change, learned with a squared-error loss. Adding that change to the last
+value gives the next value. The program compares the test error with that of
+always repeating the last value, then continues the series by N values as
+described for the [vanilla RNN](#vanilla-rnn).
+
+- The run is named `dnn_value_...`, such as `dnn_value_c_timeseries`, so it
+  does not overwrite the classifier's files.
+- With `--load`, `--forecast` needs a model that was trained with it.
+- Each value rests on the forecasts before it, so errors add up. On
+  `data/timeseries.csv` the first 10 to 20 values are useful; after about 50
+  the forecast can be worse than repeating the last value. Compare a few
+  `--seed` values to see how far they agree.
 
 ### Vanilla RNN
 
@@ -345,7 +365,7 @@ A run is named after the network, the language and the training data, such as
 | `<run>_params.txt` | learned parameters and the settings needed to use them (CNN: `.bin` or `.pth`) |
 | `<run>_predictions.csv` | results on the training table, the test part of the series or the validation images |
 | `<run>_on_<data>_predictions.csv` | results on the `--predict` data |
-| `<run>_forecast.csv`, `<run>_on_<data>_forecast.csv` | `--forecast` values after the training data or the `--predict` data (RNN, LSTM, GRU) |
+| `<run>_forecast.csv`, `<run>_on_<data>_forecast.csv` | `--forecast` values after the training data or the `--predict` data (RNN, LSTM, GRU, deep network) |
 
 The file given to `--predict` must match what the model learned. Each
 network's section above describes exactly what it reads, writes and prints;
@@ -363,7 +383,7 @@ in short:
 | Models | Columns |
 | --- | --- |
 | Logic gates | `x1,x2,real_class,predicted_class,output` (no `real_class` if the data has no targets; one column per output for the deep network) |
-| Next-value predictors (RNN, LSTM, GRU) | `index,value,real_next_value,predicted_next_value` |
+| Next-value predictors (RNN, LSTM, GRU, deep network with `--forecast`) | `index,value,real_next_value,predicted_next_value` |
 | Time-series classifiers (multilayer, deep) | `index,real_class,predicted_class,` then the probability of each output |
 | CNN | `image,real_class,predicted_class,` then the probability of each class |
 
@@ -436,6 +456,8 @@ input window.
 - **Classifiers** (multilayer and deep network) look at the changes between
   neighbouring values and report test accuracy next to the accuracy of always
   guessing the most common class.
+- **The deep network with `--forecast`** also looks at the changes, and
+  predicts the next one, so a trend outside the training range matters less.
 
 ## Logic gate files
 
