@@ -16,6 +16,9 @@ DEFAULT_DATA_FILE = (
     Path(__file__).resolve().parent.parent / "data" / "timeseries.csv"
 )
 
+# Forecast lengths whose test error print_forecast_errors reports.
+REPORTED_HORIZONS = (1, 10, 50)
+
 
 def load_series(path):
     """
@@ -194,12 +197,236 @@ def save_forecast(path, predict_next, series, window, steps, mean, std):
     for _ in range(steps):
         values.append(float(predict_next(np.asarray(values[-window:]))))
 
-    forecasts = np.asarray(values[window:]) * std + mean
-    rows = [[len(series) + i, f"{value:.8f}"]
-            for i, value in enumerate(forecasts)]
+    write_forecast(path, values[window:], len(series), mean, std)
+
+
+def write_forecast(path, forecasts, count, mean, std):
+    """
+    Write forecast values as CSV and print the last one.
+
+    Purpose: the file format of every --forecast option: the columns
+    index,forecast, where index continues the positions of the series, and
+    the values in the units of the data.
+
+    Args:
+        path: CSV file to write.
+        forecasts: normalized forecast values, at least one.
+        count: length of the series they continue.
+        mean: restores the original scale.
+        std: restores the original scale.
+    """
+    forecasts = np.asarray(forecasts) * std + mean
+    rows = [[count + i, f"{value:.8f}"] for i, value in enumerate(forecasts)]
     save_csv(path, ["index", "forecast"], rows)
-    print(f"Forecast of {steps} values after the data, "
+    print(f"Forecast of {len(forecasts)} values after the data, "
           f"the last: {forecasts[-1]:.6f}")
+
+
+def windows_before(series, window, first, stop):
+    """
+    Collect the input windows before a range of positions.
+
+    Purpose: inputs for training and for predictions of the networks that
+    see a fixed window.
+
+    Args:
+        series: normalized 1-D series.
+        window: values per window.
+        first: first position to predict, at least window.
+        stop: one past the last position, at most len(series) + 1.
+
+    Returns:
+        A read-only array of shape (stop - first, window); row i holds the
+        values before position first + i.
+    """
+    return np.lib.stride_tricks.sliding_window_view(series, window)[
+        first - window:stop - window
+    ]
+
+
+def block_samples(series, window, block, start, stop):
+    """
+    Collect training samples for models that predict several values at once.
+
+    Purpose: shared input and target preparation. Sample i is the window
+    before position start + i and the `block` values from there on; all of
+    them lie before `stop`.
+
+    Args:
+        series: normalized 1-D series.
+        window: values per input window.
+        block: values per target block.
+        start: first predicted position, at least window.
+        stop: one past the last index a target may have.
+
+    Returns:
+        (windows, blocks) of shapes (samples, window) and (samples, block),
+        read-only views into the series.
+    """
+    stop_position = stop - block + 1
+    blocks = np.lib.stride_tricks.sliding_window_view(series, block)
+    return (windows_before(series, window, start, stop_position),
+            blocks[start:stop_position])
+
+
+def normalize_block_series(path, values, train_ratio, window, block,
+                           minimum_train_samples=1):
+    """
+    Check that a series is long enough for a block predictor, and normalize
+    it.
+
+    Purpose: shared preparation of the networks that predict `block` values
+    from `window` values, with the statistics of the training part only.
+
+    Args:
+        path: data file, named in the error message.
+        values: 1-D array with the raw series.
+        train_ratio: fraction of the series used for training.
+        window: values per input window.
+        block: values predicted at once.
+        minimum_train_samples: training samples the model needs at least.
+
+    Returns:
+        (series, split, mean, std): normalized values, index of the first
+        test value, and the numbers needed to restore the original scale.
+
+    Raises:
+        SystemExit: if the training or the test part is too short.
+    """
+    split = split_index(len(values), train_ratio)
+    train_samples = split - window - block + 1
+    test_samples = len(values) - split - block + 1
+    if train_samples < minimum_train_samples or test_samples < 1:
+        raise SystemExit(
+            f"{path}: {len(values)} values is too few for window {window}, "
+            f"horizon {block} and train ratio {train_ratio}"
+        )
+
+    mean = values[:split].mean()
+    std = values[:split].std() or 1.0
+    return (values - mean) / std, split, mean, std
+
+
+def forecast_blocks(predict_block, windows, steps):
+    """
+    Continue windows by forecasting whole blocks.
+
+    Purpose: shared by --forecast and the forecast errors of models that
+    predict several values at once. Each block is predicted from the values
+    before it, so later blocks rest on earlier forecasts.
+
+    Args:
+        predict_block: function from windows of shape (count, window) to
+            the values that follow them, shape (count, block).
+        windows: shape (count, window), normalized values.
+        steps: number of values wanted after each window.
+
+    Returns:
+        The forecasts, shape (count, steps).
+    """
+    window = windows.shape[1]
+    values = windows
+    while values.shape[1] < window + steps:
+        values = np.column_stack([values, predict_block(values[:, -window:])])
+    return values[:, window:window + steps]
+
+
+def save_block_forecast(path, predict_block, series, window, steps, mean,
+                        std):
+    """
+    Forecast values after the end of a series, a block at a time, and save
+    them as CSV.
+
+    Purpose: the --forecast option of models that predict several values at
+    once. A block is fed back as input only after all its values are
+    predicted, so errors build up less often than with one value at a time.
+    The file and the printed line are as for save_forecast.
+
+    Args:
+        path: CSV file to write.
+        predict_block: see forecast_blocks.
+        series: normalized series, at least `window` values.
+        window: values in one input of the model.
+        steps: number of values to forecast, at least 1.
+        mean: restores the original scale.
+        std: restores the original scale.
+    """
+    forecasts = forecast_blocks(predict_block, series[None, -window:], steps)
+    write_forecast(path, forecasts[0], len(series), mean, std)
+
+
+def forecast_error(predict_block, series, window, start, stop, horizon):
+    """
+    Mean squared error of forecasts a fixed number of steps ahead.
+
+    Purpose: show how far a forecast stays useful. From every start position
+    the model forecasts `horizon` values as --forecast does, and the last one
+    is compared with the real value. All start positions are forecast
+    together.
+
+    Args:
+        predict_block: see forecast_blocks.
+        series: normalized 1-D series.
+        window: values in one input of the model.
+        start: first start position, at least window.
+        stop: one past the last index a forecast may reach.
+        horizon: steps ahead, at least 1 and at most stop - start.
+
+    Returns:
+        The mean squared error of the value `horizon` steps ahead.
+    """
+    origins = stop - start - horizon + 1
+    windows = windows_before(series, window, start, start + origins)
+    predicted = forecast_blocks(predict_block, windows, horizon)[:, -1]
+    actual = series[start + horizon - 1:start + horizon - 1 + origins]
+    return np.mean((predicted - actual) ** 2)
+
+
+def repeat_last_error(series, start, stop, horizon):
+    """
+    Mean squared error of always repeating the value seen `horizon` steps ago.
+
+    Purpose: the baseline every forecast must beat to be worth anything.
+
+    Args:
+        series: normalized 1-D series.
+        start: first start position, at least 1.
+        stop: one past the last index a forecast may reach.
+        horizon: steps ahead, at least 1 and at most stop - start.
+
+    Returns:
+        The mean squared error, in normalized units.
+    """
+    origins = stop - start - horizon + 1
+    last_seen = series[start - 1:start - 1 + origins]
+    actual = series[start + horizon - 1:start + horizon - 1 + origins]
+    return np.mean((last_seen - actual) ** 2)
+
+
+def print_forecast_errors(predict_block, series, window, split):
+    """
+    Print the test error of forecasts 1, 10 and 50 steps ahead next to the
+    baseline.
+
+    Purpose: let the learner see how far a model's forecast stays useful on
+    data it has not seen. Horizons longer than the test part are skipped.
+
+    Args:
+        predict_block: see forecast_blocks.
+        series: normalized 1-D series.
+        window: values in one input of the model.
+        split: index of the first test value, at least window.
+    """
+    count = len(series)
+    print("Forecast MSE from every test position (normalized):")
+    for horizon in REPORTED_HORIZONS:
+        if horizon > count - split:
+            break
+        model_error = forecast_error(predict_block, series, window, split,
+                                     count, horizon)
+        print(f"  {horizon:3d}-step forecast: model {model_error:.3e} | "
+              f"repeat last value "
+              f"{repeat_last_error(series, split, count, horizon):.3e}")
 
 
 def load_change_windows(path, window, train_ratio):

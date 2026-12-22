@@ -964,10 +964,11 @@ typedef struct {
     double validation_loss, validation_accuracy;
 } Scores;
 
-/* The two convolution layers, as the history header describes them. */
+/* The two convolution layers, as the history header describes them. Image
+ * filters have no dilation, so that field stays 0 and is not written. */
 static const HistoryConvolution CONVOLUTIONS[] = {
-    { CHANNELS, C1, KERNEL_SIZE },
-    { C1, C2, KERNEL_SIZE },
+    { CHANNELS, C1, KERNEL_SIZE, 0 },
+    { C1, C2, KERNEL_SIZE, 0 },
 };
 #define CONVOLUTION_COUNT 2
 

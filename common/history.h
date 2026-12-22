@@ -30,11 +30,15 @@ typedef struct {
     const double *targets;   /* count x outputs */
 } HistoryRows;
 
-/* One convolution layer of an image network, listed in the header. */
+/* One convolution layer, listed in the header: of an image network, or
+ * along time of a network on a series. */
 typedef struct {
     int channels;                /* channels the layer reads */
     int filters;                 /* filters it applies */
-    int size;                    /* width and height of each filter */
+    int size;                    /* width and height of each image filter,
+                                    or taps of a filter along time */
+    int dilation;                /* along time only: steps between taps, or
+                                    0 to leave the field out */
 } HistoryConvolution;
 
 /* What the first line of a history file says. Unused fields stay zero. */
@@ -44,9 +48,11 @@ typedef struct {
     const char *activation;      /* name of the hidden-layer activation */
     int epochs;                  /* epochs the run trains, at most */
     const int *layers;           /* neurons per layer, input first; none
-                                    (layer_count 0) for an image network */
+                                    (layer_count 0) for a convolutional
+                                    network */
     int layer_count;             /* entries in layers */
-    const HistoryConvolution *convolutions;  /* image network, or NULL */
+    const HistoryConvolution *convolutions;  /* convolutional network, or
+                                                NULL */
     int convolution_count;       /* entries in convolutions */
     int recurrent;               /* hidden layer that feeds back, or 0 */
     const char *const *gates;    /* gate names of an LSTM or GRU, or NULL */

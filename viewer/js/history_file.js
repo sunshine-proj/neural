@@ -150,12 +150,47 @@ const HistoryFile = (() => {
     }
 
     /*
-     * Check the convolution layers listed in the header of an image network.
+     * Tell whether a file's convolutions run along time.
      *
-     * Purpose: an image network has no list of layer sizes; each
+     * Purpose: an image network has square filters of size x size values;
+     * a convolutional network on a series (task "series") has filters of
+     * `size` taps along time, spaced `dilation` steps apart.
+     *
+     * Parameters:
+     *   header - parsed first line, with convolutions
+     *
+     * Returns: true for convolutions along time.
+     */
+    function isTimeConvolution(header) {
+        return header.task !== "images";
+    }
+
+    /*
+     * Number of values one filter of a layer reads.
+     *
+     * Purpose: the number of rows of the layer's weights, per channel the
+     * positions of its window.
+     *
+     * Parameters:
+     *   header - parsed first line, with convolutions
+     *   layer  - one entry of header.convolutions
+     *
+     * Returns: channels x size for convolutions along time, channels x
+     * size x size for images.
+     */
+    function filterInputs(header, layer) {
+        return layer.channels *
+               layer.size ** (isTimeConvolution(header) ? 1 : 2);
+    }
+
+    /*
+     * Check the convolution layers listed in the header.
+     *
+     * Purpose: a convolutional network (an image network, or a temporal
+     * convolutional network on a series) has no list of layer sizes; each
      * convolution layer says how many channels it reads, how many filters it
-     * has and how wide they are. A layer reads the filters of the one
-     * before it.
+     * has and how wide they are, and along time optionally its dilation. A
+     * layer reads the filters of the one before it.
      *
      * Parameters:
      *   header     - parsed first line
@@ -172,7 +207,11 @@ const HistoryFile = (() => {
             fail(lineNumber, "convolutions must list layers with " +
                  "channels, filters and size");
         layers.forEach((layer, k) => {
-            if (layer.filters * layer.channels * layer.size ** 2 >
+            if (layer.dilation !== undefined && (!isCount(layer.dilation) ||
+                                                 !isTimeConvolution(header)))
+                fail(lineNumber, `convolutions[${k}].dilation must be a ` +
+                     "whole number of at least 1, and only along time");
+            if (layer.filters * filterInputs(header, layer) >
                 MAX_FILTER_WEIGHTS)
                 fail(lineNumber, `the viewer draws at most ` +
                      `${MAX_FILTER_WEIGHTS} filter weights per layer`);
@@ -188,7 +227,8 @@ const HistoryFile = (() => {
      *
      * Purpose: written like the weights of a dense layer: row i is one value
      * a filter reads (a channel and a position in its window), column j is
-     * filter j, followed by one bias per filter.
+     * filter j, followed by one bias per filter. Used for image networks
+     * and for convolutional networks on a series.
      *
      * Parameters:
      *   snapshot   - parsed line
@@ -202,7 +242,7 @@ const HistoryFile = (() => {
         if (!Array.isArray(found) || found.length !== layers.length)
             fail(lineNumber, `convolutions must have ${layers.length} layers`);
         found.forEach((layer, k) => {
-            const rows = layers[k].channels * layers[k].size ** 2;
+            const rows = filterInputs(header, layers[k]);
             const name = `convolutions[${k}]`;
 
             if (layer === null || typeof layer !== "object" ||
@@ -233,7 +273,9 @@ const HistoryFile = (() => {
                  `this viewer reads version ${VERSION}`);
         if (!Number.isInteger(header.epochs) || header.epochs < 1)
             fail(lineNumber, "epochs must be a whole number of at least 1");
-        if (header.task === "images")
+        /* An image network always has convolutions; a series network may
+         * have them instead of layers. */
+        if (header.task === "images" || header.convolutions !== undefined)
             checkConvolutionLayers(header, lineNumber);
         else
             checkLayerHeader(header, lineNumber);
@@ -317,7 +359,7 @@ const HistoryFile = (() => {
             if (value !== null && value !== undefined && !isNumber(value))
                 fail(lineNumber, `${name} must be a number or null`);
         }
-        if (header.task === "images")
+        if (header.convolutions !== undefined)
             checkConvolutions(snapshot, header, lineNumber);
         else
             checkLayerSnapshot(snapshot, header, lineNumber);
@@ -429,9 +471,10 @@ const HistoryFile = (() => {
      *   text - whole file content
      *
      * Returns: {header, snapshots, maxWeight, maxBias, maxRecurrent,
-     * maxFilters, hasAccuracy, hasValidation}; maxFilters has one entry per
-     * convolution layer. Throws an Error whose message names the problem and
-     * its line.
+     * maxFilters, hasAccuracy, hasValidation, hasValidationAccuracy};
+     * maxFilters has one entry per convolution layer. A regression network
+     * can have a validation loss without a validation accuracy. Throws an
+     * Error whose message names the problem and its line.
      */
     function parse(text) {
         const header = { value: null };
@@ -479,10 +522,12 @@ const HistoryFile = (() => {
             hasAccuracy: snapshots.some((s) => typeof s.accuracy === "number"),
             hasValidation: snapshots.some(
                 (s) => typeof s.validation_loss === "number"),
+            hasValidationAccuracy: snapshots.some(
+                (s) => typeof s.validation_accuracy === "number"),
         };
     }
 
-    return { parse, stackGate, stackFilters };
+    return { parse, stackGate, stackFilters, isTimeConvolution };
 })();
 
 if (typeof module !== "undefined")

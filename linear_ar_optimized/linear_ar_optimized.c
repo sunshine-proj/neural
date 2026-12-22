@@ -17,11 +17,12 @@
  *
  * Because the output is linear in the weights, the best weights are found in
  * one step, without epochs: they minimize the squared error over all
- * training windows (least squares). The program solves that problem with a
- * QR decomposition built one window at a time by Givens rotations, which is
- * numerically stable and needs memory only for (N + 1)^2 numbers. The
- * simpler normal equations would square the condition number, which for a
- * smooth series is too much for double precision.
+ * training windows (least squares). ../common/least_squares.c solves that
+ * problem with a QR decomposition built one window at a time by Givens
+ * rotations, which is numerically stable and needs memory only for
+ * (N + 1)^2 numbers. The simpler normal equations would square the
+ * condition number, which for a smooth series is too much for double
+ * precision.
  *
  * The series is read from a CSV file (default ../data/timeseries.csv, see
  * ../common/timeseries.h), split into a training and a test part
@@ -38,7 +39,7 @@
  * Build (from this folder):
  *     gcc -std=c99 -O2 -Wall -Wextra linear_ar_optimized.c \
  *         ../common/timeseries.c ../common/results.c ../common/cli.c \
- *         -o linear_ar_optimized -lm
+ *         ../common/least_squares.c -o linear_ar_optimized -lm
  *
  * Run:
  *     ./linear_ar_optimized
@@ -55,6 +56,7 @@
 #include <string.h>
 
 #include "../common/cli.h"
+#include "../common/least_squares.h"
 #include "../common/results.h"
 #include "../common/timeseries.h"
 
@@ -62,16 +64,6 @@
 #define DEFAULT_WINDOW 50
 #define MAX_WINDOW 1000
 #define DEFAULT_TRAIN_RATIO 0.9
-
-/* A diagonal element of R this much smaller than the largest one means the
- * inputs are linearly dependent; that weight is set to 0 (as NumPy's lstsq
- * drops such directions). */
-#define RANK_TOLERANCE 1e-12
-
-/* Forecast lengths whose test error is reported. */
-static const int REPORTED_HORIZONS[] = {1, 10, 50};
-#define HORIZON_COUNT \
-    ((int)(sizeof(REPORTED_HORIZONS) / sizeof(REPORTED_HORIZONS[0])))
 
 typedef struct {
     int window;          /* N: past values per prediction */
@@ -138,68 +130,20 @@ static double predict_next(void *model, const double *window)
 }
 
 /*
- * Rotate one equation into the triangular factor of a least-squares problem.
+ * Predict a block of one value after a window.
  *
- * Purpose: build the QR decomposition one training window at a time. R
- * holds n rows of n + 1 numbers: the upper triangle of R, then the rotated
- * targets. Each Givens rotation mixes row i of R with the new equation so
- * that element i of the equation becomes 0. Rotations keep lengths, so the
- * squared error of any weights stays the same, and at the end only the
- * triangle is left to solve.
+ * Purpose: lets the shared forecast error report treat this model like the
+ * ones that predict several values at once.
  *
  * Parameters:
- *   R        - n x (n + 1) array, initially all zero
- *   n        - number of unknowns
- *   equation - n coefficients followed by the target; overwritten
+ *   model        - the Model
+ *   window       - model->window normalized values
+ *   block_values - receives the one predicted value
  */
-static void add_equation(double *R, int n, double *equation)
+static void predict_block(void *model, const double *window,
+                          double *block_values)
 {
-    for (int i = 0; i < n; i++) {
-        double *row = R + i * (n + 1);
-
-        if (equation[i] == 0.0)
-            continue;
-
-        double length = hypot(row[i], equation[i]);
-        double c = row[i] / length, s = equation[i] / length;
-        for (int k = i; k <= n; k++) {
-            double top = row[k], bottom = equation[k];
-
-            row[k] = c * top + s * bottom;
-            equation[k] = -s * top + c * bottom;
-        }
-    }
-}
-
-/*
- * Solve the triangular system left by add_equation.
- *
- * Purpose: last step of least squares. Unknowns whose diagonal element is
- * negligible are set to 0, so a constant series or a window longer than the
- * data needs still gives a usable model.
- *
- * Parameters:
- *   R        - n x (n + 1) array from add_equation
- *   n        - number of unknowns
- *   solution - receives the n unknowns
- */
-static void solve_triangle(const double *R, int n, double *solution)
-{
-    double largest = 0.0;
-
-    for (int i = 0; i < n; i++)
-        if (fabs(R[i * (n + 1) + i]) > largest)
-            largest = fabs(R[i * (n + 1) + i]);
-
-    for (int i = n - 1; i >= 0; i--) {
-        const double *row = R + i * (n + 1);
-        double sum = row[n];
-
-        for (int k = i + 1; k < n; k++)
-            sum -= row[k] * solution[k];
-        solution[i] = fabs(row[i]) > RANK_TOLERANCE * largest
-                      ? sum / row[i] : 0.0;
-    }
+    block_values[0] = predict(model, window);
 }
 
 /*
@@ -217,23 +161,24 @@ static void solve_triangle(const double *R, int n, double *solution)
 static void fit(Model *model, const double *series, int split)
 {
     int N = model->window, n = N + 1;    /* unknowns: N weights and bias */
-    double *R = xcalloc((size_t)n * (n + 1), sizeof(double));
     double *equation = xcalloc((size_t)n + 1, sizeof(double));
     double *solution = xcalloc(n, sizeof(double));
+    LeastSquares problem;
 
+    least_squares_init(&problem, n, 1);
     for (int t = N; t < split; t++) {
         /* weights . window + bias * 1 = next value */
         memcpy(equation, series + t - N, N * sizeof(double));
         equation[N] = 1.0;
         equation[n] = series[t];
-        add_equation(R, n, equation);
+        least_squares_add(&problem, equation);
     }
-    solve_triangle(R, n, solution);
+    least_squares_solve(&problem, solution);
 
     memcpy(model->weights, solution, N * sizeof(double));
     model->bias = solution[N];
 
-    free(R);
+    least_squares_free(&problem);
     free(equation);
     free(solution);
 }
@@ -264,67 +209,6 @@ static double next_value_error(const Model *model, const double *series,
 }
 
 /*
- * Mean squared error of forecasts a fixed number of steps ahead.
- *
- * Purpose: show how far a forecast stays useful. From every start position
- * the model forecasts `horizon` values, each from the ones before, as
- * --forecast does, and the last one is compared with the real value.
- *
- * Parameters:
- *   model   - trained model
- *   series  - normalized series
- *   start   - first start position, at least model->window
- *   stop    - one past the last index a forecast may reach
- *   horizon - steps ahead, at least 1 and at most stop - start
- *   buffer  - scratch space for model->window + horizon values
- *
- * Returns: the mean squared error of the value `horizon` steps ahead.
- */
-static double forecast_error(const Model *model, const double *series,
-                             int start, int stop, int horizon,
-                             double *buffer)
-{
-    int N = model->window, origins = stop - start - horizon + 1;
-    double total = 0.0;
-
-    for (int origin = start; origin < start + origins; origin++) {
-        memcpy(buffer, series + origin - N, N * sizeof(double));
-        for (int k = 0; k < horizon; k++)
-            buffer[N + k] = predict(model, buffer + k);
-
-        double error = buffer[N + horizon - 1] - series[origin + horizon - 1];
-        total += error * error;
-    }
-    return total / origins;
-}
-
-/*
- * Mean squared error of always repeating the value seen `horizon` steps ago.
- *
- * Purpose: the baseline every forecast must beat to be worth anything.
- *
- * Parameters:
- *   series  - normalized series
- *   start   - first start position, at least 1
- *   stop    - one past the last index a forecast may reach
- *   horizon - steps ahead, at least 1 and at most stop - start
- *
- * Returns: the mean squared error, in normalized units.
- */
-static double repeat_last_error(const double *series, int start, int stop,
-                                int horizon)
-{
-    int origins = stop - start - horizon + 1;
-    double total = 0.0;
-
-    for (int origin = start; origin < start + origins; origin++) {
-        double error = series[origin - 1] - series[origin + horizon - 1];
-        total += error * error;
-    }
-    return total / origins;
-}
-
-/*
  * Print training, test and forecast errors next to the baseline.
  *
  * Purpose: let the learner judge the model on data it has not seen.
@@ -335,29 +219,14 @@ static double repeat_last_error(const double *series, int start, int stop,
  *   split  - index of the first test value
  *   count  - length of the series
  */
-static void report_errors(const Model *model, const double *series, int split,
+static void report_errors(Model *model, const double *series, int split,
                           int count)
 {
-    printf("MSE (normalized): train %.3e | test %.3e | "
-           "repeat last value on test %.3e\n",
+    printf("MSE (normalized): train %.3e | test %.3e\n",
            next_value_error(model, series, model->window, split),
-           next_value_error(model, series, split, count),
-           repeat_last_error(series, split, count, 1));
-
-    printf("Forecast MSE from every test position (normalized):\n");
-    for (int h = 0; h < HORIZON_COUNT; h++) {
-        int horizon = REPORTED_HORIZONS[h];
-        if (horizon > count - split)
-            break;
-
-        double *buffer = xcalloc((size_t)model->window + horizon,
-                                 sizeof(double));
-        printf("  %3d-step forecast: model %.3e | repeat last value %.3e\n",
-               horizon,
-               forecast_error(model, series, split, count, horizon, buffer),
-               repeat_last_error(series, split, count, horizon));
-        free(buffer);
-    }
+           next_value_error(model, series, split, count));
+    timeseries_print_forecast_errors(predict_block, model, series, count,
+                                     split, model->window, 1);
 }
 
 /*

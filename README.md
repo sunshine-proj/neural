@@ -12,6 +12,8 @@ Each network's folder also holds an HTML guide to its mathematics.
 | `rnn/` | Vanilla RNN | predict a synthetic series | predict next value |
 | `lstm/` | LSTM and GRU | predict `data/timeseries.csv` | predict next value |
 | `linear_ar_optimized/` | Linear autoregression (one linear neuron) | predict `data/timeseries.csv` | predict next value |
+| `mlp_optimized/` | MLP with a linear part, for forecasting | predict `data/timeseries.csv` | predict the next 10 values |
+| `tcn_optimized/` | Temporal convolutional network | predict `data/timeseries.csv` | predict the next 10 values |
 | `convolutional_nn/` | CNN | classify images in 3 classes | no |
 
 ## Requirements
@@ -298,7 +300,8 @@ the gradient through the fed-back predictions.
 ```sh
 cd linear_ar_optimized
 gcc -std=c99 -O2 -Wall -Wextra linear_ar_optimized.c ../common/timeseries.c \
-    ../common/results.c ../common/cli.c -o linear_ar_optimized -lm
+    ../common/results.c ../common/cli.c ../common/least_squares.c \
+    -o linear_ar_optimized -lm
 ./linear_ar_optimized                  # fit and report
 ./linear_ar_optimized --window 10 --forecast 200
 python linear_ar_optimized.py
@@ -337,6 +340,94 @@ market prices, it does not.
 parameter files of the C and Python programs are the same, so either one can
 `--load` the other's. There is no `--history`, because there is no training
 over epochs to replay.
+
+### Forecasting MLP and temporal convolutional network
+
+```sh
+cd mlp_optimized
+gcc -std=c99 -O2 -Wall -Wextra mlp_optimized.c ../common/timeseries.c \
+    ../common/results.c ../common/cli.c ../common/least_squares.c \
+    ../common/optimizer.c ../common/block_training.c -o mlp_optimized -lm
+./mlp_optimized --forecast 200
+python mlp_optimized.py --forecast 200
+
+cd ../tcn_optimized
+gcc -std=c99 -O2 -Wall -Wextra tcn_optimized.c ../common/timeseries.c \
+    ../common/results.c ../common/cli.c ../common/optimizer.c \
+    ../common/block_training.c -o tcn_optimized -lm
+./tcn_optimized --forecast 200
+python tcn_optimized.py --forecast 200
+```
+
+Two networks built for forecasting many values ahead. Both predict the next
+`--horizon` values at once instead of one, so a forecast feeds its
+predictions back as input only once per block and errors build up less.
+Both start from a sensible forecast instead of noise, and both are written
+out by hand in C and in NumPy, with a `--grad-check`.
+
+- **`mlp_optimized`**: a linear part fitted by least squares, as in the
+  [linear autoregression](#linear-autoregression), plus an MLP with two tanh
+  layers that learns what the linear part misses. The output layer of the
+  MLP starts at zero, so training starts from the linear forecast. A small
+  ridge penalty keeps the linear weights small; without it, on a nonlinear
+  series, the fed-back corrections get amplified until the forecast
+  explodes. ([math guide](mlp_optimized/mlp_optimized_math_guide.html))
+- **`tcn_optimized`**: causal convolutions with dilations 1, 2, 4, ... and
+  residual connections, enough levels to see the whole window. It sees the
+  window relative to its last value and predicts the change from it,
+  starting from "repeat the last value". Every position is computed
+  independently, unlike the steps of an RNN.
+  ([math guide](tcn_optimized/temporal_convolutional_network_math_guide.html))
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--data FILE` | time series to learn | `data/timeseries.csv` |
+| `--train-ratio X` | fraction used for training | 0.9 |
+| `--window N` | past values per prediction, up to 1000 (MLP: at least 2) | MLP 50, TCN 64 |
+| `--horizon H` | values predicted at once, 1 to 1000 | 10 |
+| `--hidden-size N` | MLP only: units per hidden layer | 32 |
+| `--ridge X` | MLP only: penalty on the squared linear weights, 0 to 1 | 0.001 |
+| `--channels N` | TCN only: values per time step inside the network | 16 |
+| `--epochs N` | training passes | 30 |
+| `--batch-size N` | samples per update | 32 |
+| `--learning-rate X` | Adam step size | 0.001 |
+| `--seed N` | random initialization and order | 42 |
+| `--grad-check` | compare the backward pass with numerical gradients, no training | off |
+| `--forecast N` | forecast N values after the data, 1 to 100000 | none |
+| `--history FILE` | record training for the [viewer](#watching-a-network-learn) | none |
+| `--history-every N` | epochs between snapshots; needs `--history` | 1 |
+
+Like the linear autoregression, both print the error of forecasts 1, 10 and
+50 steps ahead, started from every test position, next to repeating the last
+value; the MLP also prints the test error of its linear part alone.
+`--predict FILE` and `--forecast N` work as for the
+[vanilla RNN](#vanilla-rnn); each row of the predictions file holds the first
+value of the block predicted from the window before it. The C and Python
+parameter files are the same, so either program can `--load` the other's.
+The C and Python versions draw different random numbers, so their results
+differ a little.
+
+`--history FILE` records the training for the
+[viewer](#watching-a-network-learn), every epoch unless `--history-every N`
+says otherwise, with the test error as validation loss. The MLP's file holds
+its MLP (layers N − 1, M, M, H), not the fixed linear part; the TCN's file
+holds its convolutions along time, one grid per layer.
+
+Forecast error (normalized MSE, Python, default options) on
+`data/timeseries.csv` and on a chaotic Mackey-Glass series, a standard
+nonlinear test that a linear model cannot capture:
+
+| Model | timeseries, 10 steps | timeseries, 50 steps | Mackey-Glass, 10 steps | Mackey-Glass, 50 steps |
+| --- | --- | --- | --- | --- |
+| Repeat last value | 0.18 | 2.3 | 1.6 | 0.52 |
+| GRU (`lstm/`) | 0.020 | 2.5 | | |
+| Linear autoregression | 3e-17 | 2e-17 | 0.096 | 0.40 |
+| Forecasting MLP | 8e-10 | 3e-9 | 0.00026 | 0.0067 |
+| TCN | 3e-5 | 0.008 | 0.0008 | 0.010 |
+
+The linear model is exact on the sum of sine waves; on the chaotic series
+the MLP and the TCN are 60 times better than it 50 steps ahead. Training
+takes a few seconds for the MLP and about a minute for the TCN.
 
 ### Convolutional network (image classification)
 
@@ -472,7 +563,9 @@ The other networks take the same two options, for example
 every epoch by default, and the viewer adds a grid of its recurrent weights
 (LSTM and GRU: one grid per gate). For the CNN the viewer shows each
 convolution layer's filters as a grid, and validation loss and accuracy
-beside the training curves.
+beside the training curves. The TCN's filters run along time, so their rows
+name the taps (t, t − 4, ...); the forecasting MLP is drawn as its MLP part.
+Both show the test loss beside the training loss.
 
 Then open `viewer/index.html` in a browser, choose the history file or drop it
 on the page. No server, build or internet connection is needed;

@@ -102,7 +102,7 @@ Product requirements: [PRD.md](PRD.md).
 A network can record its training with `--history FILE` (and
 `--history-every N`, the interval in epochs) and the page in `viewer/` replays
 the file. The perceptron, the 2-2-1 network, the multilayer perceptron, the
-deep network, the vanilla RNN (`rnn_numpy`, `simple_rnn_numpy.py`), the LSTM/GRU and the CNN do this so far; PRD.md lists what comes next. When you add
+deep network, the vanilla RNN (`rnn_numpy`, `simple_rnn_numpy.py`), the LSTM/GRU, the CNN, the forecasting MLP (`mlp_optimized`) and the TCN (`tcn_optimized`) do this so far; PRD.md lists what comes next. When you add
 history to another network, follow this section so
 the viewer keeps working.
 
@@ -121,8 +121,8 @@ Header, the first line:
 | `task` | `"logic"`, `"series"` or `"images"` |
 | `activation` | hidden-layer activation name |
 | `epochs` | number of epochs the run trains (at most, for the perceptron, which stops once every row is right) |
-| `layers` | neurons per layer, input first; not written for `"images"` |
-| `convolutions` | `"images"` only, instead of `layers`: per convolution layer `{"channels", "filters", "size"}`; a layer reads the filters of the one before. Dense layers are not recorded (too many weights) |
+| `layers` | neurons per layer, input first; not written when there are `convolutions`. The forecasting MLP records its MLP only (inputs N − 1, two hidden layers, H outputs), not its fixed linear part |
+| `convolutions` | always for `"images"`, optionally for `"series"`, instead of `layers`: per convolution layer `{"channels", "filters", "size"}`; a layer reads the filters of the one before. For images a filter is `size` × `size`, and dense layers are not recorded (too many weights). For a series a filter has `size` taps along time, the last at the current step, and an optional `dilation` (default 1) is the number of steps between taps; the TCN records its input and output layers as layers of one tap |
 | `recurrent` | optional: number of the one hidden layer that feeds its previous state back into itself (an RNN, LSTM or GRU) |
 | `gates` | optional, needs `recurrent`: names of the gates of that layer (LSTM or GRU), at most 64 units; in the files the LSTM order is forget, input, candidate, output and the GRU order reset, update, candidate |
 | `inputs`, `targets` | logic only: the truth-table rows and expected outputs; with one output `targets` is a number per row, with several a list per row |
@@ -133,8 +133,8 @@ Snapshot, every following line:
 | --- | --- |
 | `epoch` | epochs trained so far; `0` is the state before training |
 | `loss`, `accuracy` | measured on the training data with these weights; `null` if not finite. Leave `accuracy` out for regression |
-| `validation_loss`, `validation_accuracy` | optional, same rules as `loss` and `accuracy`, measured on images the network does not train on (CNN) |
-| `convolutions` | `"images"` only, instead of `weights` and `biases`: per layer `{"weights", "biases"}`, where `weights[i][j]` joins input value `i` of filter `j` (channel by channel, then row by row, column by column) and `biases[j]` is its bias. For the CNN, after epoch 0 `loss` and `accuracy` are averages over the epoch while it trained |
+| `validation_loss`, `validation_accuracy` | optional, same rules as `loss` and `accuracy`, measured on data the network does not train on (CNN: validation images; forecasting MLP and TCN: the test part of the series) |
+| `convolutions` | only with a header `convolutions`, instead of `weights` and `biases`: per layer `{"weights", "biases"}`, where `weights[i][j]` joins input value `i` of filter `j` (channel by channel, then for images row by row, column by column, for a series tap by tap, earliest first) and `biases[j]` is its bias. For the CNN, after epoch 0 `loss` and `accuracy` are averages over the epoch while it trained |
 | `weights` | per layer, `weights[l][i][j]` joins neuron `i` of layer `l` to neuron `j` of layer `l + 1` |
 | `biases` | per layer, `biases[l][j]` |
 | `recurrent` | only with a header `recurrent` and no `gates`: `recurrent[i][j]` joins neuron `i` of that layer at the earlier step to neuron `j` at the current step |

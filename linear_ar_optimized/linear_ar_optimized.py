@@ -18,9 +18,10 @@ approximates it, and in a forecast its small errors grow with every step.
 Because the output is linear in the weights, the best weights are found in
 one step, without epochs: they minimize the squared error over all training
 windows (least squares). NumPy's lstsq solves that problem with a stable
-matrix decomposition; linear_ar_optimized.c does the same by hand with Givens
-rotations. The simpler normal equations would square the condition number,
-which for a smooth series is too much for double precision.
+matrix decomposition (see common/least_squares.py); linear_ar_optimized.c
+does the same by hand with Givens rotations. The simpler normal equations
+would square the condition number, which for a smooth series is too much for
+double precision.
 
 The series is read from a CSV file (default data/timeseries.csv, see
 common/timeseries.py), split into a training and a test part (--train-ratio,
@@ -55,6 +56,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
+from common.least_squares import fit_linear  # noqa: E402
 from common.cli import (  # noqa: E402
     add_forecast_option,
     add_model_options,
@@ -65,18 +67,17 @@ from common.timeseries import (  # noqa: E402
     DEFAULT_DATA_FILE,
     load_new_series,
     load_series,
+    print_forecast_errors,
     save_forecast,
     save_series_predictions,
     split_index,
+    windows_before,
 )
 
 NETWORK_NAME = "linear_ar_optimized"
 DEFAULT_WINDOW = 50
 MAX_WINDOW = 1000
 DEFAULT_TRAIN_RATIO = 0.9
-
-# Forecast lengths whose test error is reported.
-REPORTED_HORIZONS = (1, 10, 50)
 
 
 class LinearAutoregression:
@@ -123,26 +124,6 @@ class LinearAutoregression:
         return windows @ self.weights + self.bias
 
 
-def windows_of(series, window, first, stop):
-    """
-    Collect the windows before a range of positions.
-
-    Purpose: inputs for training and for next-value predictions.
-
-    Args:
-        series: normalized 1-D series.
-        window: values per window.
-        first: first position to predict, at least window.
-        stop: one past the last position, at most len(series) + 1.
-
-    Returns:
-        Array of shape (stop - first, window); row i precedes first + i.
-    """
-    return np.lib.stride_tricks.sliding_window_view(series, window)[
-        first - window:stop - window
-    ]
-
-
 def fit(series, split, window):
     """
     Find the weights and bias with the least squared error.
@@ -160,11 +141,9 @@ def fit(series, split, window):
     Returns:
         The trained LinearAutoregression.
     """
-    inputs = windows_of(series, window, window, split)
-    # weights . window + bias * 1 = next value
-    equations = np.column_stack([inputs, np.ones(len(inputs))])
-    solution = np.linalg.lstsq(equations, series[window:split], rcond=None)[0]
-    return LinearAutoregression(solution[:-1], solution[-1])
+    weights, bias = fit_linear(windows_before(series, window, window, split),
+                               series[window:split])
+    return LinearAutoregression(weights, bias)
 
 
 def next_value_error(model, series, start, stop):
@@ -182,58 +161,9 @@ def next_value_error(model, series, start, stop):
     Returns:
         The mean squared error, in normalized units.
     """
-    predictions = model.predict(windows_of(series, model.window, start, stop))
+    windows = windows_before(series, model.window, start, stop)
+    predictions = model.predict(windows)
     return np.mean((predictions - series[start:stop]) ** 2)
-
-
-def forecast_error(model, series, start, stop, horizon):
-    """
-    Mean squared error of forecasts a fixed number of steps ahead.
-
-    Purpose: show how far a forecast stays useful. From every start position
-    the model forecasts `horizon` values, each from the ones before, as
-    --forecast does, and the last one is compared with the real value. All
-    start positions are forecast together, one step at a time.
-
-    Args:
-        model: trained LinearAutoregression.
-        series: normalized 1-D series.
-        start: first start position, at least model.window.
-        stop: one past the last index a forecast may reach.
-        horizon: steps ahead, at least 1 and at most stop - start.
-
-    Returns:
-        The mean squared error of the value `horizon` steps ahead.
-    """
-    origins = stop - start - horizon + 1
-    windows = windows_of(series, model.window, start, start + origins)
-    for _ in range(horizon):
-        next_values = model.predict(windows)
-        windows = np.column_stack([windows[:, 1:], next_values])
-
-    actual = series[start + horizon - 1:start + horizon - 1 + origins]
-    return np.mean((next_values - actual) ** 2)
-
-
-def repeat_last_error(series, start, stop, horizon):
-    """
-    Mean squared error of always repeating the value seen `horizon` steps ago.
-
-    Purpose: the baseline every forecast must beat to be worth anything.
-
-    Args:
-        series: normalized 1-D series.
-        start: first start position, at least 1.
-        stop: one past the last index a forecast may reach.
-        horizon: steps ahead, at least 1 and at most stop - start.
-
-    Returns:
-        The mean squared error, in normalized units.
-    """
-    origins = stop - start - horizon + 1
-    last_seen = series[start - 1:start - 1 + origins]
-    actual = series[start + horizon - 1:start + horizon - 1 + origins]
-    return np.mean((last_seen - actual) ** 2)
 
 
 def report_errors(model, series, split):
@@ -251,21 +181,11 @@ def report_errors(model, series, split):
     print(
         f"MSE (normalized): train "
         f"{next_value_error(model, series, model.window, split):.3e} | "
-        f"test {next_value_error(model, series, split, count):.3e} | "
-        f"repeat last value on test "
-        f"{repeat_last_error(series, split, count, 1):.3e}"
+        f"test {next_value_error(model, series, split, count):.3e}"
     )
-
-    print("Forecast MSE from every test position (normalized):")
-    for horizon in REPORTED_HORIZONS:
-        if horizon > count - split:
-            break
-        print(
-            f"  {horizon:3d}-step forecast: model "
-            f"{forecast_error(model, series, split, count, horizon):.3e} | "
-            f"repeat last value "
-            f"{repeat_last_error(series, split, count, horizon):.3e}"
-        )
+    # A block of one value: the shared report also serves block predictors.
+    print_forecast_errors(lambda windows: model.predict(windows)[:, None],
+                          series, model.window, split)
 
 
 def save_predictions(model, series, first, stop, mean, std, path):
@@ -284,7 +204,8 @@ def save_predictions(model, series, first, stop, mean, std, path):
         std: restores the original scale.
         path: CSV file to write.
     """
-    predictions = model.predict(windows_of(series, model.window, first, stop))
+    windows = windows_before(series, model.window, first, stop)
+    predictions = model.predict(windows)
     save_series_predictions(path, series, first, predictions, mean, std)
 
 

@@ -21,6 +21,12 @@
  * where the window length is fixed by the model. */
 typedef double (*NextValueFunction)(void *model, const double *window);
 
+/* Predicts the `block` normalized values that follow `window` normalized
+ * values, all at once, and writes them to `block_values`; the window length
+ * and the block length are fixed by the model. */
+typedef void (*BlockFunction)(void *model, const double *window,
+                              double *block_values);
+
 /* Offset and scale that map a series to zero mean and unit variance. */
 typedef struct {
     double mean;
@@ -54,6 +60,17 @@ void timeseries_save_predictions(const char *path, const double *series,
 void timeseries_save_forecast(const char *path, NextValueFunction predict_next,
                               void *model, const double *series, int count,
                               int window, int steps, const Scaler *scaler);
+int timeseries_block_split(const char *path, int count, double train_ratio,
+                           int window, int block, int minimum_train_samples);
+void timeseries_save_block_forecast(const char *path,
+                                    BlockFunction predict_block, void *model,
+                                    const double *series, int count,
+                                    int window, int block, int steps,
+                                    const Scaler *scaler);
+void timeseries_print_forecast_errors(BlockFunction predict_block,
+                                      void *model, const double *series,
+                                      int count, int split, int window,
+                                      int block);
 void change_set_free(ChangeSet *set);
 
 #endif

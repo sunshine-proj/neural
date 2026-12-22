@@ -80,11 +80,16 @@ void history_write_header(const History *history,
     }
     if (header->convolutions) {
         fputs(",\"convolutions\":[", file);
-        for (int k = 0; k < header->convolution_count; k++)
-            fprintf(file, "%s{\"channels\":%d,\"filters\":%d,\"size\":%d}",
-                    k ? "," : "", header->convolutions[k].channels,
-                    header->convolutions[k].filters,
-                    header->convolutions[k].size);
+        for (int k = 0; k < header->convolution_count; k++) {
+            const HistoryConvolution *layer = header->convolutions + k;
+
+            fprintf(file, "%s{\"channels\":%d,\"filters\":%d,\"size\":%d",
+                    k ? "," : "", layer->channels, layer->filters,
+                    layer->size);
+            if (layer->dilation > 0)
+                fprintf(file, ",\"dilation\":%d", layer->dilation);
+            fputc('}', file);
+        }
         fputc(']', file);
     }
     if (header->recurrent > 0)

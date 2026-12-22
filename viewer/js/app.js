@@ -130,7 +130,9 @@ function fillDataTable() {
 
     if (page.file.hasValidation)
         columns.push(
-            ["Validation loss", (s) => formatNumber(s.validation_loss, 4)],
+            ["Validation loss", (s) => formatNumber(s.validation_loss, 4)]);
+    if (page.file.hasValidationAccuracy)
+        columns.push(
             ["Validation accuracy", (s) => percent(s.validation_accuracy)]);
 
     clearElement(byId("data-head"));
@@ -165,8 +167,10 @@ function openFile(name, file) {
     page.index = 0;
 
     const header = file.header;
-    const isImages = header.task === "images";
-    const shape = isImages
+    /* A convolutional network has filters instead of a diagram of
+     * neurons. */
+    const hasFilters = header.convolutions !== undefined;
+    const shape = hasFilters
         ? `${header.convolutions.map((c) => c.filters).join("-")} filters`
         : header.layers.join("-");
     byId("file-name").textContent =
@@ -175,13 +179,12 @@ function openFile(name, file) {
     byId("empty").hidden = true;
     byId("viewer").hidden = false;
 
-    /* An image network has filters instead of a diagram of neurons. */
-    byId("network-wrap").hidden = isImages;
-    byId("legend").hidden = isImages;
-    page.network = isImages ? null : new NetworkView(
+    byId("network-wrap").hidden = hasFilters;
+    byId("legend").hidden = hasFilters;
+    page.network = hasFilters ? null : new NetworkView(
         byId("network"), header.layers, header.gates ? header.recurrent
                                                      : undefined);
-    if (isImages)
+    if (hasFilters)
         makeFilterGrids(header);
     else
         makeGrids(header);
@@ -191,6 +194,12 @@ function openFile(name, file) {
     document.querySelectorAll(".validation").forEach((element) => {
         element.hidden = !file.hasValidation;
     });
+    /* A regression network has a validation loss but no accuracy. */
+    byId("validation-accuracy-readout").hidden = !file.hasValidationAccuracy;
+    byId("validation-accuracy-block").hidden = !file.hasValidationAccuracy;
+    byId("validation-note").textContent = header.task === "images"
+        ? "(images the network never trains on)"
+        : "(data the network never trains on)";
     page.outputs = header.inputs
         ? new OutputsTable(byId("outputs"), header.inputs, header.targets)
         : null;
@@ -273,7 +282,55 @@ function makeGrids(header) {
 }
 
 /*
- * Build the filter grids of an image network.
+ * Describe the positions one filter reads, for one input channel.
+ *
+ * Purpose: the row labels of a filter grid. An image filter reads a square
+ * of size x size pixels; a filter along time reads `size` taps, the last at
+ * the current step t and each earlier one `dilation` steps before it.
+ *
+ * Parameters:
+ *   header - header of the loaded file
+ *   layer  - one entry of header.convolutions
+ *
+ * Returns: list of position names, in the order of the weight rows.
+ */
+function filterPositions(header, layer) {
+    const positions = [];
+
+    if (HistoryFile.isTimeConvolution(header)) {
+        const dilation = layer.dilation || 1;
+        for (let tap = layer.size - 1; tap >= 0; tap--)
+            positions.push(tap ? `t − ${tap * dilation}` : "t");
+        return positions;
+    }
+    for (let row = 1; row <= layer.size; row++)
+        for (let column = 1; column <= layer.size; column++)
+            positions.push(`row ${row}, column ${column}`);
+    return positions;
+}
+
+/*
+ * Name one convolution layer for the title of its grid.
+ *
+ * Purpose: say what the filters of the layer look like.
+ *
+ * Parameters:
+ *   header - header of the loaded file
+ *   layer  - one entry of header.convolutions
+ *   k      - number of the layer, from 0
+ *
+ * Returns: the title.
+ */
+function filterGridName(header, layer, k) {
+    const shape = HistoryFile.isTimeConvolution(header)
+        ? `${layer.size} ${layer.size === 1 ? "tap" : "taps"}` +
+          (layer.dilation > 1 ? `, dilation ${layer.dilation}` : "")
+        : `${layer.size} × ${layer.size}`;
+    return `Convolution layer ${k + 1}: ${layer.filters} filters, ${shape}`;
+}
+
+/*
+ * Build the filter grids of a convolutional network.
  *
  * Purpose: one grid per convolution layer. A column is one filter; its rows
  * are the values the filter reads (each channel of the input, at each
@@ -291,25 +348,25 @@ function makeFilterGrids(header) {
     byId("grids-note").textContent =
         "Column: one filter. Rows: what it reads, for each input channel " +
         "the positions of its window, then the bias. Blue is positive, " +
-        "red hatched is negative; shade shows size. The dense layers hold " +
-        "too many weights to record.";
+        "red hatched is negative; shade shows size. " +
+        (HistoryFile.isTimeConvolution(header)
+            ? "Along time, t is the current step; a layer of 1 tap mixes " +
+              "channels at each step."
+            : "The dense layers hold too many weights to record.");
 
     header.convolutions.forEach((layer, k) => {
         const sources = [];
+        const positions = filterPositions(header, layer);
 
         for (let channel = 1; channel <= layer.channels; channel++)
-            for (let row = 1; row <= layer.size; row++)
-                for (let column = 1; column <= layer.size; column++)
-                    sources.push({
-                        label: `channel ${channel}, row ${row}, ` +
-                               `column ${column}`,
-                        group: `channel ${channel}`,
-                    });
+            positions.forEach((position) => sources.push({
+                label: `channel ${channel}, ${position}`,
+                group: `channel ${channel}`,
+            }));
         sources.push({ label: "bias", group: "bias" });
 
         addGrid({
-            name: `Convolution layer ${k + 1}: ${layer.filters} filters, ` +
-                  `${layer.size} × ${layer.size}`,
+            name: filterGridName(header, layer, k),
             sources, columns: layer.filters, target: "filter",
             matrixOf: (snapshot) =>
                 HistoryFile.stackFilters(snapshot.convolutions[k]),

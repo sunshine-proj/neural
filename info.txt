@@ -39,3 +39,52 @@ Should I add --rollout K and the horizon-error report to both lstm/lstm_gru.py a
 
 
 
+-------------------------------------
+
+
+I've added both networks, each in C and in NumPy with hand-written gradients: mlp_optimized/ and tcn_optimized/. Both forecast many steps ahead far better than the LSTM/GRU. Nothing is committed.
+
+What makes them good forecasters
+
+Both predict the next --horizon values (default 10) in one pass. A 50-step forecast then feeds predictions back 4 times instead of 49.
+Both start from a sensible forecast instead of noise, because their output layer starts at zero.
+The MLP = a linear part fitted exactly by least squares + a 2-layer tanh MLP that learns only what the linear part misses. It sees the window relative to its last value.
+The TCN = two-tap causal convolutions with dilations 1, 2, 4, …, each with a residual connection, enough levels to cover the window (6 for the default 64). It sees the window relative to its last value and predicts the change from it.
+One fix the tests forced. On a nonlinear series, the exact least-squares fit uses weights around 30,000 that nearly cancel. They amplified the MLP's small corrections each time a block was fed back, and the 50-step forecast reached an error of 4,875. A small ridge penalty (--ridge, default 0.001) keeps the weights small and brings that error down to 0.007.
+
+Results (normalized MSE, Python, default options):
+
+model	timeseries, 10 steps	timeseries, 50 steps	Mackey-Glass, 10 steps	Mackey-Glass, 50 steps
+repeat last value	0.18	2.3	1.6	0.52
+GRU	0.020	2.5	–	–
+linear autoregression	3e-17	2e-17	0.096	0.40
+forecasting MLP	8e-10	3e-9	0.00026	0.0067
+TCN	3e-5	0.008	0.0008	0.010
+Mackey-Glass is a chaotic test series I generated in the scratchpad (not added to the repo). It's the case where the networks earn their keep: 60× better than the linear model 50 steps ahead. On the market data, all models only match repeating the last value or do slightly worse. The TCN is worst there at 50 steps: 0.040–0.047 against 0.033.
+
+The MLP trains in 2–4 s and the TCN in about a minute. In C the TCN is slightly slower than NumPy, because it computes every position of every level for clarity.
+
+Checks:
+
+Gradient checks pass in both languages, at default and tiny sizes (largest error 2e-7).
+Each program loads the other language's parameter file and gives identical forecasts from the same parameters.
+I tried the defaults, --data, --predict, --forecast and every bad-input case. C and Python results differ slightly because they draw different random numbers.
+Shared code in common/, so nothing is duplicated between networks:
+
+Least squares with optional ridge (moved out of the linear network, whose results are unchanged).
+Adam with gradient clipping.
+The training loop and gradient check.
+Whole-horizon forecasting and the forecast error report.
+The shared command-line options.
+I refactored the existing --forecast writer onto the new code and checked that the old output is byte-for-byte identical in C (LSTM) and Python.
+
+Docs. The README has a new section with the comparison table, and each network has a math guide.
+
+Neither network supports --history yet. The LSTM doesn't use the shared Adam code yet either; I left it untouched to keep this change focused.
+
+
+
+
+
+
+

@@ -2,7 +2,8 @@
 
 Status: done for the fully connected networks (perceptron, 2-2-1 network,
 multilayer perceptron, deep network), the vanilla RNN (`rnn_numpy`),
-LSTM/GRU, the CNN (convolution filters only) and `simple_rnn_numpy.py`.
+LSTM/GRU, the CNN (convolution filters only), `simple_rnn_numpy.py`, the
+forecasting MLP (its MLP part) and the TCN (convolutions along time).
 
 ## Problem
 

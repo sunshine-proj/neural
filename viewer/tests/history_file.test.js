@@ -252,6 +252,7 @@ test("reads an image network and scales each layer by its largest value",
     const result = HistoryFile.parse(file(IMAGE_HEADER, imageSnapshot(0)));
     assert.deepStrictEqual(result.maxFilters, [0.9]);
     assert.strictEqual(result.hasValidation, true);
+    assert.strictEqual(result.hasValidationAccuracy, true);
     assert.strictEqual(result.hasAccuracy, true);
 });
 
@@ -303,4 +304,62 @@ test("rejects a validation loss that is not a number", () => {
         () => HistoryFile.parse(file(IMAGE_HEADER, imageSnapshot(0, {
             validation_loss: "high" }))),
         /line 2: validation_loss must be a number or null/);
+});
+
+/* A temporal convolutional network on a series: a layer of 2 filters that
+ * read 1 channel with 1 tap, then 2 filters of 2 taps, dilation 2. */
+const SERIES_CONV_HEADER = {
+    format: "neural-history", version: 1, network: "tcn_optimized",
+    task: "series", epochs: 3, convolutions: [
+        { channels: 1, filters: 2, size: 1 },
+        { channels: 2, filters: 2, size: 2, dilation: 2 }],
+};
+
+/* A valid snapshot for SERIES_CONV_HEADER; `changes` replaces fields. */
+function seriesConvSnapshot(epoch, changes = {}) {
+    return {
+        epoch, loss: 0.3, validation_loss: 0.4,
+        convolutions: [
+            { weights: [[0.1, -0.2]], biases: [0, 0.1] },
+            { weights: [[0.1, 0.2], [0.3, -0.7], [0.5, 0.6], [0.2, 0.1]],
+              biases: [0, 0] }],
+        ...changes,
+    };
+}
+
+test("reads convolutions along time, channels x taps rows per filter",
+     () => {
+    const result = HistoryFile.parse(
+        file(SERIES_CONV_HEADER, seriesConvSnapshot(0)));
+    assert.deepStrictEqual(result.maxFilters, [0.2, 0.7]);
+    assert.strictEqual(result.hasValidation, true);
+    assert.strictEqual(result.hasValidationAccuracy, false);
+    assert.strictEqual(result.hasAccuracy, false);
+    assert.strictEqual(HistoryFile.isTimeConvolution(SERIES_CONV_HEADER),
+                       true);
+    assert.strictEqual(HistoryFile.isTimeConvolution(IMAGE_HEADER), false);
+});
+
+test("rejects filters along time with the row count of an image", () => {
+    const rows = [[1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [1, 1],
+                  [1, 1]];
+    assert.throws(
+        () => HistoryFile.parse(file(SERIES_CONV_HEADER, seriesConvSnapshot(
+            0, { convolutions: [seriesConvSnapshot(0).convolutions[0],
+                                { weights: rows, biases: [0, 0] }] }))),
+        /line 2: convolutions\[1\]\.weights must have 4 rows/);
+});
+
+test("rejects a dilation that is not a whole number", () => {
+    const header = { ...SERIES_CONV_HEADER, convolutions: [
+        { channels: 1, filters: 2, size: 2, dilation: 0.5 }] };
+    assert.throws(() => HistoryFile.parse(file(header, seriesConvSnapshot(0))),
+                  /line 1: convolutions\[0\]\.dilation must be a whole/);
+});
+
+test("rejects a dilation in an image network", () => {
+    const header = { ...IMAGE_HEADER, convolutions: [
+        { channels: 1, filters: 2, size: 2, dilation: 2 }] };
+    assert.throws(() => HistoryFile.parse(file(header, imageSnapshot(0))),
+                  /only along time/);
 });

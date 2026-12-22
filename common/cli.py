@@ -143,3 +143,130 @@ def check_load_options(parser, args, aliases=()):
     allowed = {"--load", "--predict", "--forecast", *aliases}
     if options - allowed or not args.predict:
         parser.error("use --load together with --predict only")
+
+
+# Limits of the options of the block predictors (mlp_optimized,
+# tcn_optimized); the C programs use the same.
+MAX_BLOCK_WINDOW = 1000
+MAX_HORIZON = 1000
+MAX_EPOCHS = 1_000_000
+
+
+def int_up_to(maximum):
+    """
+    Make an argparse type for whole numbers from 1 to a maximum.
+
+    Purpose: reject sizes and counts the programs cannot handle.
+
+    Args:
+        maximum: largest accepted value.
+
+    Returns:
+        A function that parses the text of an option.
+    """
+    def parse(text):
+        """
+        Parse one option value.
+
+        Purpose: the argparse type made by int_up_to.
+
+        Args:
+            text: argument as typed by the user.
+
+        Returns:
+            The parsed integer.
+
+        Raises:
+            argparse.ArgumentTypeError: if the value is out of range.
+        """
+        value = positive_int(text)
+        if value > maximum:
+            raise argparse.ArgumentTypeError(f"at most {maximum}: {text}")
+        return value
+    return parse
+
+
+def add_block_options(parser, default_window, minimum_window=1):
+    """
+    Add the options shared by the networks that predict a block of values.
+
+    Purpose: mlp_optimized and tcn_optimized offer the same data, training
+    and model options; each adds its own size option.
+
+    Args:
+        parser: argparse parser of the program.
+        default_window: default of --window.
+        minimum_window: smallest accepted --window.
+    """
+    def window_size(text):
+        """
+        Parse the value of --window.
+
+        Purpose: argparse type with the network's own minimum.
+
+        Args:
+            text: argument as typed by the user.
+
+        Returns:
+            The window length.
+
+        Raises:
+            argparse.ArgumentTypeError: if the value is out of range.
+        """
+        value = int_up_to(MAX_BLOCK_WINDOW)(text)
+        if value < minimum_window:
+            raise argparse.ArgumentTypeError(
+                f"at least {minimum_window}: {text}")
+        return value
+
+    parser.add_argument(
+        "--data", type=Path,
+        help="time series to learn (default: data/timeseries.csv)")
+    parser.add_argument(
+        "--train-ratio", type=float, default=0.9,
+        help="fraction used for training (default: 0.9)")
+    parser.add_argument(
+        "--window", type=window_size, default=default_window, metavar="N",
+        help=f"past values per prediction, {minimum_window} to "
+             f"{MAX_BLOCK_WINDOW} (default: {default_window})")
+    parser.add_argument(
+        "--horizon", type=int_up_to(MAX_HORIZON), default=10, metavar="H",
+        help=f"values predicted at once, 1 to {MAX_HORIZON} (default: 10)")
+    parser.add_argument(
+        "--epochs", type=int_up_to(MAX_EPOCHS), default=30,
+        help="passes over the training data (default: 30)")
+    parser.add_argument(
+        "--batch-size", type=positive_int, default=32,
+        help="samples per update (default: 32)")
+    parser.add_argument(
+        "--learning-rate", type=float, default=0.001,
+        help="Adam step size (default: 0.001)")
+    parser.add_argument(
+        "--seed", type=int, default=42,
+        help="seed of the random initialization and order (default: 42)")
+    parser.add_argument(
+        "--grad-check", action="store_true",
+        help="compare the backward pass with numerical gradients, no "
+             "training")
+    add_model_options(parser)
+    add_forecast_option(parser)
+    add_history_options(parser)
+
+
+def check_block_options(parser, args):
+    """
+    Reject option combinations the block predictors cannot honour.
+
+    Purpose: shared checks of mlp_optimized and tcn_optimized.
+
+    Args:
+        parser: argparse parser of the program.
+        args: its parsed options.
+    """
+    check_load_options(parser, args)
+    check_history_options(parser, args)
+    if not 0.0 < args.learning_rate <= 10.0:
+        parser.error("--learning-rate must be above 0 and at most 10")
+    if args.grad_check and (args.predict or args.forecast or args.history):
+        parser.error("--grad-check does not train a model to predict or "
+                     "record")

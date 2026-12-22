@@ -11,6 +11,12 @@
 
 #define MAX_LINE 1024
 
+/* Forecast lengths whose test error timeseries_print_forecast_errors
+ * reports. */
+static const int REPORTED_HORIZONS[] = {1, 10, 50};
+#define HORIZON_COUNT \
+    ((int)(sizeof(REPORTED_HORIZONS) / sizeof(REPORTED_HORIZONS[0])))
+
 /*
  * Resize an array of doubles, exiting if memory runs out.
  *
@@ -300,26 +306,239 @@ void timeseries_save_predictions(const char *path, const double *series,
  *   steps        - number of values to forecast, at least 1
  *   scaler       - restores the original scale
  */
+/*
+ * Write forecast values as CSV and print the last one.
+ *
+ * Purpose: the file format of every --forecast option: the columns
+ * index,forecast, where index continues the positions of the series, and the
+ * values in the units of the data.
+ *
+ * Parameters:
+ *   path      - CSV file to write
+ *   forecasts - normalized forecast values
+ *   count     - length of the series they continue
+ *   steps     - number of forecast values, at least 1
+ *   scaler    - restores the original scale
+ */
+static void write_forecast(const char *path, const double *forecasts,
+                           int count, int steps, const Scaler *scaler)
+{
+    FILE *file = results_create(path);
+
+    fprintf(file, "index,forecast\n");
+    for (int i = 0; i < steps; i++)
+        fprintf(file, "%d,%.8f\n", count + i,
+                scaler_restore(scaler, forecasts[i]));
+    results_close(file, path);
+
+    printf("Forecast of %d values after the data, the last: %.6f\n", steps,
+           scaler_restore(scaler, forecasts[steps - 1]));
+}
+
 void timeseries_save_forecast(const char *path, NextValueFunction predict_next,
                               void *model, const double *series, int count,
                               int window, int steps, const Scaler *scaler)
 {
     /* The last window of the series, followed by the forecasts. */
     double *values = resize_doubles(NULL, window + steps);
-    FILE *file = results_create(path);
 
     memcpy(values, series + count - window, (size_t)window * sizeof(double));
-    fprintf(file, "index,forecast\n");
-    for (int i = 0; i < steps; i++) {
+    for (int i = 0; i < steps; i++)
         values[window + i] = predict_next(model, values + i);
-        fprintf(file, "%d,%.8f\n", count + i,
-                scaler_restore(scaler, values[window + i]));
-    }
-    results_close(file, path);
 
-    printf("Forecast of %d values after the data, the last: %.6f\n", steps,
-           scaler_restore(scaler, values[window + steps - 1]));
+    write_forecast(path, values + window, count, steps, scaler);
     free(values);
+}
+
+/*
+ * Split a series for a model that predicts several values at once.
+ *
+ * Purpose: shared check of the networks that predict `block` values from
+ * `window` values. The program exits with a message if the training or the
+ * test part is too short.
+ *
+ * Parameters:
+ *   path                  - data file, named in the error message
+ *   count                 - number of values in the series
+ *   train_ratio           - fraction used for training, between 0 and 1
+ *   window                - values per input window
+ *   block                 - values predicted at once
+ *   minimum_train_samples - training samples the model needs at least
+ *
+ * Returns: the index of the first test value.
+ */
+int timeseries_block_split(const char *path, int count, double train_ratio,
+                           int window, int block, int minimum_train_samples)
+{
+    int split = timeseries_split(count, train_ratio);
+    int train_samples = split - window - block + 1;
+    int test_samples = count - split - block + 1;
+
+    if (train_samples < minimum_train_samples || test_samples < 1) {
+        fprintf(stderr, "%s: %d values is too few for window %d, horizon %d "
+                "and train ratio %g\n", path, count, window, block,
+                train_ratio);
+        exit(EXIT_FAILURE);
+    }
+    return split;
+}
+
+/*
+ * Continue a window by forecasting whole blocks.
+ *
+ * Purpose: shared by --forecast and the forecast errors of models that
+ * predict several values at once. Each block is predicted from the `window`
+ * values before it, so later blocks rest on earlier forecasts.
+ *
+ * Parameters:
+ *   predict_block - predicts the block after a window, see BlockFunction
+ *   model         - passed on to predict_block
+ *   values        - the window, then room for steps + block - 1 values
+ *   window        - values in one input of the model
+ *   block         - values predicted at once
+ *   steps         - number of values wanted after the window
+ */
+static void forecast_blocks(BlockFunction predict_block, void *model,
+                            double *values, int window, int block, int steps)
+{
+    for (int i = 0; i < steps; i += block)
+        predict_block(model, values + i, values + window + i);
+}
+
+/*
+ * Forecast values after the end of a series, a block at a time, and save
+ * them as CSV.
+ *
+ * Purpose: the --forecast option of models that predict several values at
+ * once. A block is fed back as input only after all its values are
+ * predicted, so errors build up less often than with one value at a time.
+ * The file and the printed line are as for timeseries_save_forecast.
+ *
+ * Parameters:
+ *   path          - CSV file to write
+ *   predict_block - predicts the block after a window, see BlockFunction
+ *   model         - trained model, passed on to predict_block
+ *   series        - normalized series, at least `window` values
+ *   count         - length of the series
+ *   window        - values in one input of the model
+ *   block         - values the model predicts at once
+ *   steps         - number of values to forecast, at least 1
+ *   scaler        - restores the original scale
+ */
+void timeseries_save_block_forecast(const char *path,
+                                    BlockFunction predict_block, void *model,
+                                    const double *series, int count,
+                                    int window, int block, int steps,
+                                    const Scaler *scaler)
+{
+    /* The last block may reach past `steps`; those values are dropped. */
+    double *values = resize_doubles(NULL, window + steps + block);
+
+    memcpy(values, series + count - window, (size_t)window * sizeof(double));
+    forecast_blocks(predict_block, model, values, window, block, steps);
+    write_forecast(path, values + window, count, steps, scaler);
+    free(values);
+}
+
+/*
+ * Mean squared error of forecasts a fixed number of steps ahead.
+ *
+ * Purpose: show how far a forecast stays useful. From every start position
+ * the model forecasts `horizon` values as --forecast does, and the last one
+ * is compared with the real value.
+ *
+ * Parameters:
+ *   predict_block - predicts the block after a window, see BlockFunction
+ *   model         - passed on to predict_block
+ *   series        - normalized series
+ *   window        - values in one input of the model
+ *   block         - values the model predicts at once
+ *   start         - first start position, at least window
+ *   stop          - one past the last index a forecast may reach
+ *   horizon       - steps ahead, at least 1 and at most stop - start
+ *
+ * Returns: the mean squared error of the value `horizon` steps ahead.
+ */
+static double forecast_error(BlockFunction predict_block, void *model,
+                             const double *series, int window, int block,
+                             int start, int stop, int horizon)
+{
+    int origins = stop - start - horizon + 1;
+    double *values = resize_doubles(NULL, window + horizon + block);
+    double total = 0.0;
+
+    for (int origin = start; origin < start + origins; origin++) {
+        memcpy(values, series + origin - window,
+               (size_t)window * sizeof(double));
+        forecast_blocks(predict_block, model, values, window, block, horizon);
+
+        double error = values[window + horizon - 1]
+                       - series[origin + horizon - 1];
+        total += error * error;
+    }
+    free(values);
+    return total / origins;
+}
+
+/*
+ * Mean squared error of always repeating the value seen `horizon` steps ago.
+ *
+ * Purpose: the baseline every forecast must beat to be worth anything.
+ *
+ * Parameters:
+ *   series  - normalized series
+ *   start   - first start position, at least 1
+ *   stop    - one past the last index a forecast may reach
+ *   horizon - steps ahead, at least 1 and at most stop - start
+ *
+ * Returns: the mean squared error, in normalized units.
+ */
+static double repeat_last_error(const double *series, int start, int stop,
+                                int horizon)
+{
+    int origins = stop - start - horizon + 1;
+    double total = 0.0;
+
+    for (int origin = start; origin < start + origins; origin++) {
+        double error = series[origin - 1] - series[origin + horizon - 1];
+        total += error * error;
+    }
+    return total / origins;
+}
+
+/*
+ * Print the test error of forecasts 1, 10 and 50 steps ahead next to the
+ * baseline.
+ *
+ * Purpose: let the learner see how far a model's forecast stays useful on
+ * data it has not seen. Horizons longer than the test part are skipped.
+ *
+ * Parameters:
+ *   predict_block - predicts the block after a window, see BlockFunction
+ *   model         - trained model, passed on to predict_block
+ *   series        - normalized series
+ *   count         - length of the series
+ *   split         - index of the first test value, at least window
+ *   window        - values in one input of the model
+ *   block         - values the model predicts at once
+ */
+void timeseries_print_forecast_errors(BlockFunction predict_block,
+                                      void *model, const double *series,
+                                      int count, int split, int window,
+                                      int block)
+{
+    printf("Forecast MSE from every test position (normalized):\n");
+    for (int h = 0; h < HORIZON_COUNT; h++) {
+        int horizon = REPORTED_HORIZONS[h];
+        if (horizon > count - split)
+            break;
+
+        printf("  %3d-step forecast: model %.3e | repeat last value %.3e\n",
+               horizon,
+               forecast_error(predict_block, model, series, window, block,
+                              split, count, horizon),
+               repeat_last_error(series, split, count, horizon));
+    }
 }
 
 /*
