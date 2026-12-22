@@ -5,6 +5,7 @@
 /deep_nn/dnn
 /rnn/rnn_numpy
 /lstm/lstm_gru
+/linear_ar_optimized/linear_ar_optimized
 /convolutional_nn/cnn_classifier
 
 # Python caches

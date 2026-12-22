@@ -1,0 +1,41 @@
+
+Yes, it can, but the gain isn't in the network architecture. The model is trained for a different job than the one --forecast asks of it.
+
+What I found
+1. One-step accuracy is already near perfect; multi-step forecasting is weak. GRU's test MSE is 0.00002 (normalized), about 90× better than repeating the last value. But --forecast feeds each prediction back in as input, and the model was never trained on its own outputs, so errors compound. I forecast 200 steps from many starting points in the test part:
+
+horizon	1	5	10	20	50	100
+current GRU (window 20)	0.00002	0.0015	0.020	0.30	2.54	2.50
+repeat last value	0.0018	0.048	0.20	0.75	2.50	3.69
+The normalized series has variance 1, so an error above 1 is worse than always predicting the mean. That happens somewhere between 20 and 50 steps.
+
+2. I tested several fixes. All runs used GRU, 30 epochs, scratch scripts only; no repo files were changed:
+
+variant	h=10	h=20	h=50	h=100	train time
+current setup	0.020	0.30	2.54	2.50	15 s
+longer window (100 or 200)	0.013–0.028	0.19–0.54	2.2–2.8	~2.5	1–2 min
+predict the change, not the value	0.025	0.24	2.2	20.6 (grows without limit)	15 s
+rollout training, 10 steps, window 20	0.0035	0.043	0.68	1.10	2 min
+rollout training, 10 steps, window 100, 16 units	0.0010	0.010	0.044	0.26	9 min
+Rollout training is what helps. During training, the model predicts 10 steps by feeding its own outputs back, and the loss is averaged over all 10. With a longer window and 16 hidden units, the error at 50 steps drops about 60×. The cost is about 10× the training time.
+A longer window alone does nothing. The series has a main cycle of about 180 steps (plus one of about 57), so I expected a 20-value window to be the problem. With a one-step loss the model still only learns to extrapolate locally; the longer window only pays off when combined with rollout training.
+Predicting the change (what the deep network's --forecast does) doesn't help the LSTM/GRU, and over long horizons it gets worse.
+3. The printed test MSE is misleading. It's one-step error only, so it says nothing about --forecast quality. Reporting the error at a few horizons on the test part, next to the repeat-the-last-value error (the deep network already prints that comparison), would show where a forecast stops being useful.
+
+4. Thread setting. PyTorch uses all 32 cores here: about 10 min of CPU for 32 s of wall time. torch.set_num_threads(1) gives the same wall time (14 s per model) for a tiny model like this, with about 30× less CPU.
+
+Smaller points:
+
+The test loss is computed every epoch but printed only every 5th.
+The loss is still falling at epoch 30, so the 30-epoch default stops training early.
+On CPU, PyTorch's LSTM trained 3–6× faster than its GRU in these runs.
+What I'd change
+Add an option such as --rollout K (default 1, today's behaviour) that trains on K-step rollouts.
+Print the test error at a few horizons next to the repeat-the-last-value error.
+Set PyTorch to 1 thread.
+The catch is AGENTS.md: the C and Python versions must offer the same options. In Python, autograd handles rollout training for free. In lstm_gru.c the hand-written backpropagation through time would also have to carry the gradient from each fed-back prediction, through the output layer, into the next step's input. That's real work, and it needs --grad-check afterwards.
+
+Should I add --rollout K and the horizon-error report to both lstm/lstm_gru.py and lstm/lstm_gru.c?
+
+
+

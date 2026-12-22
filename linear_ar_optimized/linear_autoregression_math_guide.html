@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Linear Autoregression — Mathematical Guide</title>
+<style>
+:root{--ink:#172033;--muted:#536176;--line:#d8e0eb;--blue:#2563eb;--teal:#0f766e;--purple:#7c3aed;--orange:#c2410c}
+*{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:var(--ink);font:16px/1.65 system-ui,Arial,sans-serif}main{max-width:1050px;margin:28px auto;padding:0 18px 50px}.page{background:white;border:1px solid var(--line);border-radius:16px;padding:clamp(20px,4vw,46px);box-shadow:0 8px 28px #1720330b}h1{font-size:clamp(2rem,4vw,3rem);line-height:1.12;margin:.2em 0}h2{font-size:1.6rem;margin:2em 0 .5em;border-bottom:2px solid var(--line);padding-bottom:.25em}h3{margin:1.3em 0 .4em;color:#263b59}.lead,.muted{color:var(--muted)}.eyebrow{color:var(--blue);font-size:.8rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}.callout{background:#eef4ff;border-left:4px solid var(--blue);padding:13px 17px;margin:16px 0;border-radius:0 9px 9px 0}.note{background:#f8fafc;border:1px solid var(--line);padding:13px 16px;border-radius:9px;margin:14px 0}.eq{font:1.08rem Georgia,serif;text-align:center;background:#f8fafc;border:1px solid #e5eaf1;border-radius:8px;padding:11px;margin:10px 0;overflow-x:auto}.eqs{display:grid;gap:7px}table{width:100%;border-collapse:collapse;margin:13px 0;font-size:.94rem}th,td{border:1px solid var(--line);padding:8px 10px;text-align:left}th{background:#f1f5f9}svg{width:100%;height:auto;background:#fbfdff;border:1px solid var(--line);border-radius:12px;margin:14px 0}.caption{text-align:center;color:var(--muted);font-size:.88rem;margin-top:-8px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.card{border:1px solid var(--line);border-radius:10px;padding:14px}.card h3{margin-top:0}.toc{columns:2}.foot{border-top:1px solid var(--line);padding-top:14px;margin-top:30px;color:var(--muted);font-size:.9rem}@media(max-width:600px){main{margin:8px auto;padding:0 8px 25px}.page{padding:17px 14px}.toc{columns:1}table{font-size:.82rem}}@media print{body{background:white}.page{box-shadow:none;border:0;padding:0}main{margin:0;padding:0}h2{break-after:avoid}svg,.eq,.card{break-inside:avoid}}
+</style></head><body><main><article class="page"></head><body><main><article class="page">
+<div class="eyebrow">Neural networks · mathematical guide</div><h1>Linear Autoregression</h1>
+<p class="lead">One linear neuron that predicts the next value of a time series from the values before it: why it can beat an LSTM, and how its best weights are computed in one step.</p>
+<div class="callout"><b>Central idea:</b> a smooth periodic series obeys a <i>linear</i> recurrence. A linear model can learn that recurrence exactly, so its forecasts stay accurate for hundreds of steps, where a nonlinear network only approximates it and drifts.</div>
+<h2>Contents</h2><ol class="toc"><li>The model</li><li>Why sine waves are linear</li><li>Least squares</li><li>Solving it stably: Givens rotations</li><li>Forecasting</li><li>When it is not enough</li></ol>
+
+<h2>1. The model</h2><p>With a window of N past values the prediction is a weighted sum plus a bias — a single neuron with no activation function:</p>
+<div class="eq">x̂<sub>t</sub> = w<sub>1</sub>x<sub>t−N</sub> + w<sub>2</sub>x<sub>t−N+1</sub> + … + w<sub>N</sub>x<sub>t−1</sub> + b = <b>w</b>·<b>x</b><sub>t−N:t−1</sub> + b</div>
+<p>It has N + 1 parameters: 51 for the default window of 50. The values are normalized with the mean and standard deviation of the training part, as for the other networks.</p>
+
+<h2>2. Why sine waves are linear</h2><p>For x<sub>t</sub> = sin(ωt + φ), the identity sin(a + b) + sin(a − b) = 2 cos(b) sin(a) gives</p>
+<div class="eq">x<sub>t</sub> = 2 cos(ω) · x<sub>t−1</sub> − x<sub>t−2</sub></div>
+<p>so two past values and two fixed weights predict every future value exactly, whatever the amplitude and phase. A sum of k sine waves obeys a recurrence of order 2k, and a constant offset is covered by the bias. <code>data/timeseries.csv</code> is of this kind: five frequencies hold 97% of its variation, and a window of 10 already predicts it to rounding error.</p>
+<div class="note">An LSTM or GRU has to build the same linear rule out of sigmoid and tanh units. Its one-step error can be tiny, but not zero, and in a forecast each error is fed back as input and grows.</div>
+
+<h2>3. Least squares</h2><p>Every training window gives one equation. Writing the windows as the rows of a matrix A, with a column of ones for the bias, and the next values as a vector y:</p>
+<div class="eq">A = [ <b>x</b><sub>t−N:t−1</sub> &nbsp; 1 ] (one row per window), &nbsp;&nbsp; θ = [<b>w</b>, b]</div>
+<div class="eq">L(θ) = ‖Aθ − y‖² &nbsp;&nbsp; is smallest where &nbsp;&nbsp; AᵀA θ = Aᵀy</div>
+<p>L is a quadratic bowl in θ, so it has one minimum and no local traps. Gradient descent would reach it slowly; here it can be computed directly, with no epochs and no learning rate.</p>
+<p>The <i>normal equations</i> AᵀA θ = Aᵀy look simple, but they square the condition number of A. For a smooth series neighbouring values are almost equal, A has a condition number around 10⁹, and AᵀA around 10¹⁸, which is beyond double precision (about 16 digits). Solving them directly gives useless weights.</p>
+
+<h2>4. Solving it stably: Givens rotations</h2><p>A QR decomposition A = QR, with Q orthogonal and R upper triangular, turns the problem into a triangular one without squaring anything:</p>
+<div class="eq">‖Aθ − y‖² = ‖Rθ − Qᵀy‖² + constant &nbsp;&nbsp; ⇒ &nbsp;&nbsp; Rθ = Qᵀy</div>
+<p>The C program builds R one window at a time. It keeps R and the rotated targets (N + 1 rows) and rotates each new equation into them. A Givens rotation mixes row i of R with the equation so that element i of the equation becomes 0:</p>
+<div class="eq">r = √(R<sub>ii</sub>² + e<sub>i</sub>²), &nbsp; c = R<sub>ii</sub>/r, &nbsp; s = e<sub>i</sub>/r</div>
+<div class="eq">R<sub>i·</sub> ← c R<sub>i·</sub> + s e, &nbsp;&nbsp; e ← −s R<sub>i·</sub> + c e</div>
+<p>Rotations keep lengths, so the squared error of every θ is unchanged. After all windows only the triangle is left, and back substitution gives θ from the last unknown to the first. Memory is (N + 1)² numbers however long the series is. If a diagonal element of R is negligible, the inputs are linearly dependent in that direction (for example a constant series), and the program sets that unknown to 0. The Python version calls <code>numpy.linalg.lstsq</code>, which solves the same problem with a similar stable decomposition.</p>
+
+<h2>5. Forecasting</h2><p>A forecast feeds each prediction back as the newest input:</p>
+<div class="eq">x̂<sub>T+1</sub> = <b>w</b>·[x<sub>T−N+1</sub> … x<sub>T</sub>] + b, &nbsp;&nbsp; x̂<sub>T+2</sub> = <b>w</b>·[x<sub>T−N+2</sub> … x̂<sub>T+1</sub>] + b, &nbsp; …</div>
+<p>The program reports the error of such forecasts 1, 10 and 50 steps ahead, started from every position of the test part, next to the error of repeating the last value. Any useful forecast must beat that baseline.</p>
+<table><tr><th>data/timeseries.csv, normalized MSE</th><th>1 step</th><th>10 steps</th><th>50 steps</th></tr><tr><td>Linear, window 50</td><td>2·10⁻¹⁷</td><td>3·10⁻¹⁷</td><td>2·10⁻¹⁷</td></tr><tr><td>GRU, window 20</td><td>2·10⁻⁵</td><td>2·10⁻²</td><td>2.5</td></tr><tr><td>Repeat last value</td><td>2·10⁻³</td><td>0.18</td><td>2.3</td></tr></table>
+
+<h2>6. When it is not enough</h2><div class="grid"><div class="card"><h3>Noise</h3><p>With noisy data the fit is no longer exact. A longer window averages the noise out; a window just long enough for the recurrence can become unstable.</p></div><div class="card"><h3>Nonlinear patterns</h3><p>Thresholds, regime changes and interactions between values cannot be written as a weighted sum. That is where hidden layers, LSTMs and convolutions earn their cost.</p></div><div class="card"><h3>Random walks</h3><p>For prices that move like a random walk, nothing predicts much better than repeating the last value, linear or not. The baseline column shows it.</p></div></div>
+
+<div class="callout"><b>Key takeaway:</b> try the linear model first. It trains in milliseconds, cannot get stuck, and shows how much of a series is linear structure. A larger network is worth it only where it beats this baseline.</div>
+<p class="foot">Conventions: values normalized with the training mean and standard deviation; weights ordered from the oldest value in the window to the newest; errors are mean squared errors in normalized units.</p>
+</article></main></body></html>

@@ -15,10 +15,13 @@
  * The learned parameters and test predictions are saved in ../results (see
  * ../common/results.h). --predict runs the models on a new series, and --load
  * uses saved parameters instead of training. --forecast N continues the
- * series by N values, each predicted from the ones before. The parameter
- * files differ from those of lstm_gru.py, because PyTorch arranges its
- * weights differently. With --history FILE, training of one model (--model lstm or --model gru) is
- * also recorded for the viewer in ../viewer (see ../common/history.h);
+ * series by N values, each predicted from the ones before. --rollout K trains
+ * for that use: every training window predicts K values in a row, each fed
+ * back as input, and the loss is the squared error averaged over the K steps
+ * (default 1, plain next-value training). The parameter files differ from
+ * those of lstm_gru.py, because PyTorch arranges its weights differently.
+ * With --history FILE, training of one model (--model lstm or --model gru)
+ * is also recorded for the viewer in ../viewer (see ../common/history.h);
  * --history-every N sets the interval in epochs.
  *
  * Build (from this folder):
@@ -35,6 +38,8 @@
  *     ./lstm_gru --grad-check          (compare BPTT with numerical gradients)
  *     ./lstm_gru --data other.csv --train-ratio 0.8
  *     ./lstm_gru --model gru --forecast 50
+ *     ./lstm_gru --model gru --rollout 10 --forecast 50
+ *     ./lstm_gru --rollout 3 --grad-check
  *     ./lstm_gru --load ../results/gru_c_timeseries_params.txt \
  *         --predict ../data/timeseries.csv
  *
@@ -54,6 +59,10 @@
  *
  * Both:
  *     y = W_y h_T + b_y
+ *
+ * Rollout over K steps, with window w_0 = [x_1 .. x_T]:
+ *     p_k = network(w_k),   w_{k+1} = [w_k without its first value, p_k]
+ *     L = (1/K) sum_k (p_k - target_k)^2
  */
 
 #include <math.h>
@@ -68,6 +77,8 @@
 
 #define DEFAULT_TRAIN_RATIO 0.9
 #define MAX_HIDDEN 1024
+/* Largest number of predicted steps one training window may roll out. */
+#define MAX_ROLLOUT 1000
 /* Every epoch is recorded: a run has few epochs. */
 #define DEFAULT_HISTORY_EVERY 1
 
@@ -89,6 +100,7 @@ typedef struct {
     int hidden;          /* H */
     int v_size;          /* V: 1 input feature + H */
     int seq_len;         /* T */
+    int rollout;         /* K: values predicted in a row per window */
     int param_count;
 
     /* All parameters live in one array so Adam and clipping are simple loops.
@@ -105,6 +117,12 @@ typedef struct {
 
     /* BPTT scratch space. */
     double *dh, *dc, *dv;
+
+    /* Rollout: the input window followed by the K predictions made from it,
+     * so step k reads chain[k .. k + T - 1], and the loss gradient for each
+     * element of chain. */
+    double *chain;       /* T + K */
+    double *d_chain;     /* T + K */
 } Network;
 
 /*
@@ -231,8 +249,11 @@ static int by_offset(const Network *m)
  *   type    - MODEL_LSTM or MODEL_GRU
  *   hidden  - number of hidden units
  *   seq_len - number of time steps per input
+ *   rollout - values predicted in a row per training window, 1 for plain
+ *             next-value training
  */
-static void network_init(Network *m, ModelType type, int hidden, int seq_len)
+static void network_init(Network *m, ModelType type, int hidden, int seq_len,
+                         int rollout)
 {
     int H = hidden, V = hidden + 1, T = seq_len;
     int G = (type == MODEL_LSTM) ? LSTM_GATES : GRU_GATES;
@@ -242,6 +263,7 @@ static void network_init(Network *m, ModelType type, int hidden, int seq_len)
     m->hidden = H;
     m->v_size = V;
     m->seq_len = T;
+    m->rollout = rollout;
     m->param_count = G * H * (V + 1) + H + 1;
     m->adam_step = 0;
 
@@ -259,6 +281,9 @@ static void network_init(Network *m, ModelType type, int hidden, int seq_len)
     m->dh = xcalloc(H, sizeof(double));
     m->dc = xcalloc(H, sizeof(double));
     m->dv = xcalloc(V, sizeof(double));
+
+    m->chain = xcalloc((size_t)T + rollout, sizeof(double));
+    m->d_chain = xcalloc((size_t)T + rollout, sizeof(double));
 
     /* Same uniform(-1/sqrt(H), 1/sqrt(H)) initialization range as PyTorch. */
     double limit = 1.0 / sqrt((double)H);
@@ -288,6 +313,8 @@ static void network_free(Network *m)
     free(m->dh);
     free(m->dc);
     free(m->dv);
+    free(m->chain);
+    free(m->d_chain);
 }
 
 /*
@@ -527,6 +554,7 @@ static void gru_step_backward(Network *m, int t)
 
         m->grads[b_offset(m, GRU_N) + j] += d_n;
         dWn[0] += d_n * v[0];
+        m->dv[0] += Wn[0] * d_n;
         for (int k = 0; k < H; k++) {
             dWn[1 + k] += d_n * r * h_prev[k];
             m->dv[1 + k] += Wn[1 + k] * d_n * r;
@@ -542,13 +570,16 @@ static void gru_step_backward(Network *m, int t)
 /*
  * Backpropagation Through Time.
  *
- * Purpose: add the gradients of the most recent forward pass to m->grads.
+ * Purpose: add the gradients of the most recent forward pass to m->grads,
+ * and the gradients of its input values to dx, which rollout training needs
+ * because those inputs can be earlier predictions.
  *
  * Parameters:
  *   m  - the network
  *   dy - derivative of the loss with respect to the prediction
+ *   dx - seq_len values; the derivative for input x_t is added to dx[t]
  */
-static void network_backward(Network *m, double dy)
+static void network_backward(Network *m, double dy, double *dx)
 {
     int H = m->hidden, T = m->seq_len;
     const double *h_last = m->h + T * H;
@@ -567,6 +598,81 @@ static void network_backward(Network *m, double dy)
             lstm_step_backward(m, t);
         else
             gru_step_backward(m, t);
+
+        /* v = [x_t, h_{t-1}], so the head of dv belongs to x_t. */
+        dx[t] += m->dv[0];
+    }
+}
+
+/*
+ * Predict rollout values in a row after one window.
+ *
+ * Purpose: rollout training and evaluation. Each prediction joins the input
+ * of the next step, as in --forecast, so the network learns to cope with its
+ * own errors. On return m->chain holds the window followed by the
+ * predictions, and the forward values of the last step are still saved.
+ *
+ * Parameters:
+ *   m      - the network
+ *   window - seq_len consecutive values
+ */
+static void rollout_forward(Network *m, const double *window)
+{
+    int T = m->seq_len;
+
+    memcpy(m->chain, window, T * sizeof(double));
+    for (int k = 0; k < m->rollout; k++)
+        m->chain[T + k] = network_forward(m, m->chain + k);
+}
+
+/*
+ * Mean squared error of the predictions of the last rollout_forward.
+ *
+ * Purpose: the loss of one training window.
+ *
+ * Parameters:
+ *   m       - the network, after rollout_forward
+ *   targets - rollout real values that follow the window
+ *
+ * Returns: the squared error averaged over the rollout steps.
+ */
+static double rollout_error(const Network *m, const double *targets)
+{
+    double total = 0.0;
+
+    for (int k = 0; k < m->rollout; k++) {
+        double error = m->chain[m->seq_len + k] - targets[k];
+        total += error * error;
+    }
+    return total / m->rollout;
+}
+
+/*
+ * Backpropagate the loss of the last rollout_forward through every step.
+ *
+ * Purpose: add the gradients of rollout_error, multiplied by weight, to
+ * m->grads. Prediction k gets its gradient from its own error and from every
+ * later step whose input it was, so the steps are visited last to first.
+ * Only the last step's forward values are saved, so the others are computed
+ * again just before their backward pass.
+ *
+ * Parameters:
+ *   m       - the network, after rollout_forward
+ *   targets - rollout real values that follow the window
+ *   weight  - factor of this window's loss, 1 / batch size for a batch mean
+ */
+static void rollout_backward(Network *m, const double *targets, double weight)
+{
+    int T = m->seq_len, K = m->rollout;
+
+    memset(m->d_chain, 0, (T + K) * sizeof(double));
+    for (int k = K - 1; k >= 0; k--) {
+        if (k < K - 1)
+            network_forward(m, m->chain + k);
+
+        double error = m->chain[T + k] - targets[k];
+        double dy = m->d_chain[T + k] + weight * 2.0 * error / K;
+        network_backward(m, dy, m->d_chain + k);
     }
 }
 
@@ -618,26 +724,30 @@ static void adam_update(Network *m, double learning_rate)
 }
 
 /*
- * Mean squared error over a range of targets.
+ * Mean squared error over a range of the series.
  *
- * Purpose: measure prediction quality on unseen data.
+ * Purpose: measure prediction quality with the training loss: every window
+ * predicts rollout values in a row, and the error is averaged over them.
  *
  * Parameters:
  *   m      - the network
  *   series - normalized series
- *   start  - first target index, at least seq_len
- *   stop   - one past the last target index
+ *   start  - first predicted index, at least seq_len
+ *   stop   - one past the last index a prediction may reach; at least
+ *            start + rollout
  *
  * Returns: the mean squared error.
  */
 static double evaluate(Network *m, const double *series, int start, int stop)
 {
+    int window_count = stop - start - m->rollout + 1;
     double total = 0.0;
-    for (int t = start; t < stop; t++) {
-        double error = network_forward(m, series + t - m->seq_len) - series[t];
-        total += error * error;
+
+    for (int t = start; t < start + window_count; t++) {
+        rollout_forward(m, series + t - m->seq_len);
+        total += rollout_error(m, series + t);
     }
-    return total / (stop - start);
+    return total / window_count;
 }
 
 /*
@@ -729,7 +839,8 @@ static void train(Network *m, const double *series, int split, int count,
                   int epochs, int batch_size, double learning_rate,
                   History *history)
 {
-    int train_count = split - m->seq_len;
+    /* A window's predictions must all lie in the training part. */
+    int train_count = split - m->seq_len - m->rollout + 1;
     int *order = xcalloc(train_count, sizeof(int));
     int layers[] = {1, m->hidden, 1};
     int lstm = m->type == MODEL_LSTM;
@@ -756,11 +867,10 @@ static void train(Network *m, const double *series, int split, int count,
             memset(m->grads, 0, m->param_count * sizeof(double));
             for (int s = first; s < first + n; s++) {
                 int target = order[s];
-                double y = network_forward(m, series + target - m->seq_len);
-                double error = y - series[target];
 
-                total_loss += error * error;
-                network_backward(m, 2.0 * error / n);   /* mean squared error */
+                rollout_forward(m, series + target - m->seq_len);
+                total_loss += rollout_error(m, series + target);
+                rollout_backward(m, series + target, 1.0 / n);
             }
 
             clip_gradients(m, 1.0);
@@ -782,34 +892,37 @@ static void train(Network *m, const double *series, int split, int count,
 /*
  * Compare BPTT gradients with finite differences.
  *
- * Purpose: verify the hand-written backward pass.
+ * Purpose: verify the hand-written backward pass, including the gradient that
+ * flows back through fed-back predictions when rollout is above 1.
  *
  * Parameters:
  *   m      - freshly initialized network
- *   series - normalized series with more than seq_len values
+ *   series - normalized series with at least seq_len + rollout values
  *
  * Returns: 1 if the check passes, else 0.
  */
 static int gradient_check(Network *m, const double *series)
 {
     const double eps = 1e-5;
-    const double *x = series;
-    double target = series[m->seq_len];
+    const double *window = series, *targets = series + m->seq_len;
     double worst = 0.0;
 
     memset(m->grads, 0, m->param_count * sizeof(double));
-    network_backward(m, 2.0 * (network_forward(m, x) - target));
+    rollout_forward(m, window);
+    rollout_backward(m, targets, 1.0);
 
     for (int p = 0; p < m->param_count; p++) {
         double saved = m->params[p];
 
         m->params[p] = saved + eps;
-        double plus = network_forward(m, x) - target;
+        rollout_forward(m, window);
+        double plus = rollout_error(m, targets);
         m->params[p] = saved - eps;
-        double minus = network_forward(m, x) - target;
+        rollout_forward(m, window);
+        double minus = rollout_error(m, targets);
         m->params[p] = saved;
 
-        double numeric = (plus * plus - minus * minus) / (2.0 * eps);
+        double numeric = (plus - minus) / (2.0 * eps);
         double scale = fabs(numeric) + fabs(m->grads[p]);
         double diff = fabs(numeric - m->grads[p]) / (scale > 1e-4 ? scale : 1e-4);
         if (diff > worst)
@@ -958,7 +1071,8 @@ static void load_params(Network *m, Scaler *scaler, const char *path)
     scaler->mean = params_read_number(&reader, "mean", -1e300, 1e300);
     scaler->std = params_read_number(&reader, "std", 1e-300, 1e300);
 
-    network_init(m, is_lstm ? MODEL_LSTM : MODEL_GRU, H, seq_len);
+    /* Rollout only matters for training. */
+    network_init(m, is_lstm ? MODEL_LSTM : MODEL_GRU, H, seq_len, 1);
     params_read_matrix(&reader, "gate_weights", m->params + w_offset(m, 0),
                        m->gates * H, m->v_size, m->v_size);
     params_read_matrix(&reader, "gate_biases", m->params + b_offset(m, 0),
@@ -1009,7 +1123,8 @@ static void usage(const char *program)
     fprintf(stderr,
             "Usage: %s [--model lstm|gru|both]\n"
             "          [--epochs N] [--batch-size N] [--learning-rate X]\n"
-            "          [--hidden-size N] [--sequence-length N] [--grad-check]\n"
+            "          [--hidden-size N] [--sequence-length N] [--rollout K]\n"
+            "          [--grad-check]\n"
             "          [--data FILE.csv] [--train-ratio X]\n"
             "          [--history FILE.jsonl [--history-every N]]\n"
             "          [--predict FILE.csv] [--forecast N]\n"
@@ -1030,7 +1145,7 @@ static void usage(const char *program)
  */
 int main(int argc, char **argv)
 {
-    int epochs = 30, batch_size = 32, hidden = 8, seq_len = 20;
+    int epochs = 30, batch_size = 32, hidden = 8, seq_len = 20, rollout = 1;
     int check_only = 0;
     int run_lstm = 1, run_gru = 1;
     double learning_rate = 0.001;
@@ -1094,6 +1209,8 @@ int main(int argc, char **argv)
             hidden = (int)cli_number(name, value, 1, MAX_HIDDEN);
         else if (strcmp(name, "--sequence-length") == 0)
             seq_len = (int)cli_number(name, value, 1, TIMESERIES_MAX_VALUES);
+        else if (strcmp(name, "--rollout") == 0)
+            rollout = (int)cli_number(name, value, 1, MAX_ROLLOUT);
         else {
             usage(argv[0]);
             return EXIT_FAILURE;
@@ -1134,10 +1251,12 @@ int main(int argc, char **argv)
     double *series = timeseries_load(data_file, &count);
     int split = timeseries_split(count, train_ratio);
 
-    if (split <= seq_len || split >= count) {
+    /* Training and test part each need a window of predictions. */
+    if (split < seq_len + rollout || count - split < rollout) {
         fprintf(stderr,
-                "%s: %d values is too few for sequence length %d and "
-                "train ratio %g\n", data_file, count, seq_len, train_ratio);
+                "%s: %d values is too few for sequence length %d, rollout %d "
+                "and train ratio %g\n", data_file, count, seq_len, rollout,
+                train_ratio);
         free(series);
         return EXIT_FAILURE;
     }
@@ -1160,7 +1279,7 @@ int main(int argc, char **argv)
         srand(42);
 
         Network model;
-        network_init(&model, (ModelType)type, hidden, seq_len);
+        network_init(&model, (ModelType)type, hidden, seq_len, rollout);
 
         if (check_only) {
             printf("%s: ", label);
@@ -1169,6 +1288,9 @@ int main(int argc, char **argv)
         } else {
             printf("\nTraining %s on cpu\n", label);
             printf("Trainable parameters: %d\n", model.param_count);
+            if (rollout > 1)
+                printf("MSE averaged over %d predicted steps per window\n",
+                       rollout);
             History history = {0};
 
             if (history_path)

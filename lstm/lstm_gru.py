@@ -11,8 +11,11 @@ units and predictions are in the file's units.
 The learned parameters and test predictions are saved in the results folder
 (see common/results.py). --predict runs the models on a new series, and --load
 uses saved parameters instead of training. --forecast N continues the series
-by N values, each predicted from the ones before. The parameter files differ
-from those of lstm_gru.c, because PyTorch arranges its weights differently.
+by N values, each predicted from the ones before. --rollout K trains for that
+use: every training window predicts K values in a row, each fed back as
+input, and the loss is the squared error averaged over the K steps (default
+1, plain next-value training). The parameter files differ from those of
+lstm_gru.c, because PyTorch arranges its weights differently.
 With --history FILE, training of one model (--model lstm or --model gru) is
 also recorded for the viewer (see common/history.py); --history-every N sets
 the interval in epochs.
@@ -29,6 +32,7 @@ Examples:
     python lstm_gru.py --model both --hidden-size 32 --sequence-length 50 --epochs 100
     python lstm_gru.py --data other.csv --train-ratio 0.8
     python lstm_gru.py --model gru --forecast 50
+    python lstm_gru.py --model gru --rollout 10 --forecast 50
     python lstm_gru.py --load ../results/gru_py_timeseries_params.txt \\
         --predict ../data/timeseries.csv
 
@@ -73,6 +77,8 @@ from common.timeseries import (  # noqa: E402
 )
 
 MAX_HIDDEN_SIZE = 1024
+# Largest number of predicted steps one training window may roll out.
+MAX_ROLLOUT = 1000
 # Every epoch is recorded: a run has few epochs.
 DEFAULT_HISTORY_EVERY = 1
 
@@ -169,45 +175,69 @@ class RecurrentRegressor(nn.Module):
         return prediction
 
 
+def rollout(model, windows, steps):
+    """
+    Predict several values in a row after each window.
+
+    Purpose: rollout training and evaluation. Each prediction joins the input
+    of the next step, as in --forecast, so the network learns to cope with its
+    own errors. Autograd follows the predictions back through the inputs.
+
+    Args:
+        model: the RecurrentRegressor
+        windows: shape (batch, sequence_length, 1)
+        steps: number of values to predict, at least 1
+
+    Returns:
+        Predictions, shape (batch, steps).
+    """
+
+    predictions = []
+    for _ in range(steps):
+        next_value = model(windows)
+        predictions.append(next_value)
+        windows = torch.cat([windows[:, 1:], next_value[:, :, None]], dim=1)
+    return torch.cat(predictions, dim=1)
+
+
 def make_windows(
     values: np.ndarray,
     sequence_length: int,
+    steps: int,
     start: int,
     stop: int,
 ):
     """
-    Create input windows and next-value targets.
+    Create input windows and the values that follow them.
 
-    Purpose: turn a series into supervised samples; each target is preceded by
-    sequence_length observations.
+    Purpose: turn a series into supervised samples; each group of targets is
+    preceded by sequence_length observations.
 
     Args:
         values: 1-D float32 series
         sequence_length: input length
-        start: first target index
-        stop: one past the last target index
+        steps: targets per window, the rollout length
+        start: first target index, at least sequence_length
+        stop: one past the last index a target may have
 
     Returns:
         (x, y) tensors of shapes (samples, sequence_length, 1) and (samples,
-        1).
+        steps).
     """
 
     x_list, y_list = [], []
 
-    for target_index in range(start, stop):
-        if target_index - sequence_length < 0:
-            continue
-
+    for target_index in range(start, stop - steps + 1):
         x_list.append(values[target_index - sequence_length:target_index])
-        y_list.append(values[target_index])
+        y_list.append(values[target_index:target_index + steps])
 
     x = np.asarray(x_list, dtype=np.float32).reshape(-1, sequence_length, 1)
-    y = np.asarray(y_list, dtype=np.float32).reshape(-1, 1)
+    y = np.asarray(y_list, dtype=np.float32).reshape(-1, steps)
 
     return torch.from_numpy(x), torch.from_numpy(y)
 
 
-def create_datasets(series, split, sequence_length):
+def create_datasets(series, split, sequence_length, steps):
     """
     Build the training and test datasets.
 
@@ -217,19 +247,26 @@ def create_datasets(series, split, sequence_length):
         series: normalized 1-D series
         split: index of the first test value
         sequence_length: input length
+        steps: targets per window, the rollout length
 
     Returns:
         (train_dataset, test_dataset).
     """
 
+    if split < sequence_length + steps or len(series) - split < steps:
+        raise SystemExit(
+            f"{len(series)} values is too few for sequence length "
+            f"{sequence_length} and rollout {steps}"
+        )
     series = series.astype(np.float32)
 
-    # Training targets are before split. Test targets are at/after split.
+    # All targets of a training window lie before split, of a test window
+    # at or after it.
     x_train, y_train = make_windows(
-        series, sequence_length, sequence_length, split
+        series, sequence_length, steps, sequence_length, split
     )
     x_test, y_test = make_windows(
-        series, sequence_length, split, len(series)
+        series, sequence_length, steps, split, len(series)
     )
 
     return TensorDataset(x_train, y_train), TensorDataset(x_test, y_test)
@@ -275,9 +312,10 @@ def record_history(history, model, epoch, epochs, train_dataset, device):
     """
     Write a snapshot of the model to the history file, if one is due.
 
-    Purpose: let the viewer replay training. The loss is the mean squared
-    error over all training windows with the weights being saved. There is
-    no accuracy, because the task is regression.
+    Purpose: let the viewer replay training. The loss is the training loss,
+    the mean squared error of the rollout over all training windows, with the
+    weights being saved. There is no accuracy, because the task is
+    regression.
 
     Args:
         history: History to write to; may be disabled
@@ -295,7 +333,8 @@ def record_history(history, model, epoch, epochs, train_dataset, device):
     model.eval()
     with torch.no_grad():
         loss = nn.functional.mse_loss(
-            model(x_train.to(device)), y_train.to(device)
+                rollout(model, x_train.to(device), y_train.shape[1]),
+            y_train.to(device)
         ).item()
 
     output = model.output_layer
@@ -318,6 +357,7 @@ def train_one_model(
     learning_rate: float = 0.001,
     hidden_size: int = 8,
     sequence_length: int = 20,
+    rollout_steps: int = 1,
     history: History = None,
     forecast_steps: int = None,
 ):
@@ -335,6 +375,7 @@ def train_one_model(
         learning_rate: Adam step size
         hidden_size: hidden units
         sequence_length: input length
+        rollout_steps: values each training window predicts in a row
         history: History to record training in, or None
         forecast_steps: values to forecast after the data, or None
 
@@ -347,7 +388,7 @@ def train_one_model(
         load_series(data_path), train_ratio, sequence_length
     )
     train_dataset, test_dataset = create_datasets(
-        series, split, sequence_length
+        series, split, sequence_length, rollout_steps
     )
     print(
         f"Data: {data_path} | {len(series)} values | "
@@ -374,6 +415,8 @@ def train_one_model(
 
     print(f"\nTraining {model_type.upper()} on {device}")
     print(f"Trainable parameters: {sum(p.numel() for p in model.parameters() if p.requires_grad)}")
+    if rollout_steps > 1:
+        print(f"MSE averaged over {rollout_steps} predicted steps per window")
 
     history = history or History()
     history.write_header(
@@ -394,7 +437,7 @@ def train_one_model(
 
             optimizer.zero_grad()
 
-            predictions = model(x_batch)
+            predictions = rollout(model, x_batch, rollout_steps)
             loss = loss_function(predictions, y_batch)
 
             # Backpropagation Through Time is performed by autograd.
@@ -414,7 +457,7 @@ def train_one_model(
             for x_batch, y_batch in test_loader:
                 x_batch = x_batch.to(device)
                 y_batch = y_batch.to(device)
-                predictions = model(x_batch)
+                predictions = rollout(model, x_batch, rollout_steps)
                 loss = loss_function(predictions, y_batch)
                 total_test_loss += loss.item() * x_batch.size(0)
 
@@ -440,7 +483,7 @@ def train_one_model(
     print("\nExample predictions:")
     for actual, predicted in zip(y_actual, y_predicted):
         print(
-            f"  target = {actual.item() * std + mean: .4f} | "
+            f"  target = {actual[0].item() * std + mean: .4f} | "
             f"prediction = {predicted.item() * std + mean: .4f}"
         )
 
@@ -641,12 +684,19 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=0.001)
     parser.add_argument("--hidden-size", type=positive_int, default=8)
     parser.add_argument("--sequence-length", type=positive_int, default=20)
+    parser.add_argument(
+        "--rollout", type=positive_int, default=1, metavar="K",
+        help="values each training window predicts in a row, each fed back "
+             f"as input, 1 to {MAX_ROLLOUT} (default: 1)"
+    )
     add_history_options(parser)
     add_model_options(parser)
     add_forecast_option(parser)
     args = parser.parse_args()
     check_load_options(parser, args)
     check_history_options(parser, args)
+    if args.rollout > MAX_ROLLOUT:
+        parser.error(f"--rollout: at most {MAX_ROLLOUT}")
     if args.history and args.model == "both":
         parser.error(
             "--history records one model: use --model lstm or --model gru"
@@ -674,6 +724,7 @@ def main():
             learning_rate=args.learning_rate,
             hidden_size=args.hidden_size,
             sequence_length=args.sequence_length,
+            rollout_steps=args.rollout,
             history=History(
                 args.history, args.history_every or DEFAULT_HISTORY_EVERY
             ),

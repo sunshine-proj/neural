@@ -11,6 +11,7 @@ Each network's folder also holds an HTML guide to its mathematics.
 | `deep_nn/` | Deep network | XOR and AND | classify: rise, fall or flat; or predict next value |
 | `rnn/` | Vanilla RNN | predict a synthetic series | predict next value |
 | `lstm/` | LSTM and GRU | predict `data/timeseries.csv` | predict next value |
+| `linear_ar_optimized/` | Linear autoregression (one linear neuron) | predict `data/timeseries.csv` | predict next value |
 | `convolutional_nn/` | CNN | classify images in 3 classes | no |
 
 ## Requirements
@@ -262,6 +263,7 @@ python lstm_gru.py --model lstm --data ../data/timeseries.csv
 | `--learning-rate X` | Adam step size | 0.001 |
 | `--hidden-size N` | hidden units | 8 |
 | `--sequence-length N` | past values per input | 20 |
+| `--rollout K` | values each training window predicts in a row, 1 to 1000; see below | 1 |
 | `--grad-check` | verify gradients, no training (C only) | off |
 | `--history FILE` | record training for the [viewer](#watching-a-network-learn); needs `--model lstm` or `gru` | none |
 | `--history-every N` | epochs between snapshots; needs `--history` | 1 |
@@ -281,6 +283,60 @@ and `gru_c_timeseries_on_<FILE>_predictions.csv`).
 `--sequence-length` values (with `--load`, the length saved in the parameter
 file). With `--model both`, each model writes its own forecast, such as
 `lstm_c_timeseries_forecast.csv` and `gru_c_timeseries_forecast.csv`.
+
+**`--rollout K`** trains for `--forecast`. Normally each training window
+predicts only the next value, so the network never sees its own errors in its
+input, and a forecast drifts away after a few dozen values. With `--rollout
+K`, each window predicts K values in a row, each fed back as input as in a
+forecast, and the loss is the squared error averaged over the K steps. The
+printed train and test MSE and the history loss measure the same K-step error.
+Training takes K or more times longer (about 15 times for K = 10 in C). `--grad-check --rollout K` also checks
+the gradient through the fed-back predictions.
+
+### Linear autoregression
+
+```sh
+cd linear_ar_optimized
+gcc -std=c99 -O2 -Wall -Wextra linear_ar_optimized.c ../common/timeseries.c \
+    ../common/results.c ../common/cli.c -o linear_ar_optimized -lm
+./linear_ar_optimized                  # fit and report
+./linear_ar_optimized --window 10 --forecast 200
+python linear_ar_optimized.py
+python linear_ar_optimized.py --data ../data/timeseries.csv --forecast 200
+```
+
+One linear neuron, with no hidden layer and no activation, predicts the next
+value from the previous `--window` values. On `data/timeseries.csv` it beats
+the LSTM and GRU by far: that series is a sum of a few sine waves, which obey
+an exact linear recurrence, so the forecast error stays at rounding level
+(about 1e-17, normalized) even 200 steps ahead. The
+[math guide](linear_ar_optimized/linear_autoregression_math_guide.html)
+explains why.
+
+There are no epochs: the weights with the least squared error are computed
+directly. The C program does it by hand with Givens rotations, which stay
+accurate where the simpler normal equations fail; Python calls
+`numpy.linalg.lstsq`. Training takes milliseconds, about a second for 400,000
+values.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--data FILE` | time series to learn | `data/timeseries.csv` |
+| `--train-ratio X` | fraction used for training | 0.9 |
+| `--window N` | past values per prediction, 1 to 1000; training needs more than `2N` values | 50 |
+| `--forecast N` | forecast N values after the data, 1 to 100000 | none |
+
+The program prints the train and test error next to the error of repeating
+the last value, and the error of forecasts 1, 10 and 50 steps ahead, started
+from every position of the test part. A model is worth something only where
+it beats that baseline; on price data that moves like a random walk, such as
+market prices, it does not.
+
+`--predict FILE` and `--forecast N` work as for the
+[vanilla RNN](#vanilla-rnn), with a window of `--window` values. The
+parameter files of the C and Python programs are the same, so either one can
+`--load` the other's. There is no `--history`, because there is no training
+over epochs to replay.
 
 ### Convolutional network (image classification)
 
@@ -365,7 +421,7 @@ A run is named after the network, the language and the training data, such as
 | `<run>_params.txt` | learned parameters and the settings needed to use them (CNN: `.bin` or `.pth`) |
 | `<run>_predictions.csv` | results on the training table, the test part of the series or the validation images |
 | `<run>_on_<data>_predictions.csv` | results on the `--predict` data |
-| `<run>_forecast.csv`, `<run>_on_<data>_forecast.csv` | `--forecast` values after the training data or the `--predict` data (RNN, LSTM, GRU, deep network) |
+| `<run>_forecast.csv`, `<run>_on_<data>_forecast.csv` | `--forecast` values after the training data or the `--predict` data (RNN, LSTM, GRU, deep network, linear autoregression) |
 
 The file given to `--predict` must match what the model learned. Each
 network's section above describes exactly what it reads, writes and prints;
@@ -383,7 +439,7 @@ in short:
 | Models | Columns |
 | --- | --- |
 | Logic gates | `x1,x2,real_class,predicted_class,output` (no `real_class` if the data has no targets; one column per output for the deep network) |
-| Next-value predictors (RNN, LSTM, GRU, deep network with `--forecast`) | `index,value,real_next_value,predicted_next_value` |
+| Next-value predictors (RNN, LSTM, GRU, deep network with `--forecast`, linear autoregression) | `index,value,real_next_value,predicted_next_value` |
 | Time-series classifiers (multilayer, deep) | `index,real_class,predicted_class,` then the probability of each output |
 | CNN | `image,real_class,predicted_class,` then the probability of each class |
 
@@ -452,7 +508,8 @@ input window.
 
 - **Predictors** (RNN, LSTM, GRU) normalize values using the training part.
   They do poorly when test values lie far outside the training range, as with a
-  strong trend.
+  strong trend. The linear autoregression is an exception for straight trends,
+  which follow the linear rule x_t = 2 x_{t-1} - x_{t-2}.
 - **Classifiers** (multilayer and deep network) look at the changes between
   neighbouring values and report test accuracy next to the accuracy of always
   guessing the most common class.
