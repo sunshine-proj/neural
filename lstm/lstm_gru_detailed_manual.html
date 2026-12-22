@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LSTM and GRU Neural Networks — Detailed Technical Manual</title>
+<style>
+:root{--bg:#f5f7fb;--paper:#fff;--ink:#172033;--muted:#526078;--line:#dce3ef;--blue:#2563eb;--cyan:#0891b2;--green:#15803d;--orange:#c2410c;--purple:#7e22ce;--red:#b91c1c;--shadow:0 8px 28px rgba(25,42,70,.08)}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.68 system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+header{background:linear-gradient(125deg,#10244b,#174b79 55%,#087e8b);color:#fff;padding:56px max(24px,calc((100% - 1160px)/2)) 48px}
+header h1{font-size:clamp(2rem,4vw,3.25rem);line-height:1.12;margin:0 0 16px}header p{max-width:850px;color:#e4f2ff;font-size:1.12rem;margin:0}
+.layout{max-width:1160px;margin:28px auto;padding:0 22px;display:grid;grid-template-columns:260px minmax(0,1fr);gap:28px}
+nav{align-self:start;position:sticky;top:16px;background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:var(--shadow);max-height:calc(100vh - 32px);overflow:auto}
+nav strong{display:block;margin:0 0 10px;font-size:.9rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+nav a{display:block;text-decoration:none;color:#29415f;padding:6px 8px;border-radius:7px;font-size:.91rem}nav a:hover{background:#edf4ff;color:var(--blue)}
+main{min-width:0}.card{background:var(--paper);border:1px solid var(--line);border-radius:16px;padding:clamp(20px,3vw,34px);margin-bottom:22px;box-shadow:var(--shadow)}
+h2{font-size:1.75rem;line-height:1.25;margin:0 0 18px;color:#132c52}h3{font-size:1.23rem;margin:28px 0 10px;color:#183b65}h4{margin:20px 0 8px;color:#24496f}
+p{margin:10px 0}ul,ol{padding-left:25px}li{margin:6px 0}
+.lead{font-size:1.08rem;color:#33445d}.note,.warning,.key{padding:14px 17px;border-radius:10px;margin:16px 0;border-left:4px solid}.note{background:#eff6ff;border-color:var(--blue)}.warning{background:#fff7ed;border-color:var(--orange)}.key{background:#ecfdf3;border-color:var(--green)}
+.eq{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:#f1f5f9;border:1px solid #dce5ef;border-radius:8px;padding:12px 14px;margin:10px 0;overflow-x:auto;white-space:normal;color:#172b4d;font-size:.95rem}
+.small{font-size:.9rem;color:var(--muted)}.tag{display:inline-block;border-radius:999px;padding:3px 10px;font-size:.78rem;font-weight:700;background:#e8f1ff;color:#174ea6;margin-right:5px}
+.diagram{margin:20px 0;padding:14px;border:1px solid var(--line);border-radius:12px;background:#fbfdff;overflow-x:auto}.diagram svg{display:block;width:100%;height:auto;min-width:620px}.caption{text-align:center;font-size:.88rem;color:var(--muted);margin-top:8px}
+table{width:100%;border-collapse:collapse;margin:14px 0;font-size:.94rem}th,td{border:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}th{background:#edf3fb;color:#1d3e67}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}.mini{border:1px solid var(--line);border-radius:12px;padding:16px;background:#fcfdff}
+.step{display:flex;gap:12px;margin:15px 0}.num{flex:0 0 32px;height:32px;border-radius:50%;background:#dbeafe;color:#174ea6;display:grid;place-items:center;font-weight:800}
+details{border:1px solid var(--line);border-radius:10px;padding:12px 15px;margin:10px 0;background:#fcfdff}summary{cursor:pointer;font-weight:700;color:#21466f}
+footer{max-width:1160px;margin:0 auto;padding:0 22px 36px;color:var(--muted);font-size:.9rem}
+@media(max-width:850px){.layout{grid-template-columns:1fr}nav{position:relative;top:auto;max-height:none}.cols{grid-template-columns:1fr}}
+@media print{body{background:white}.layout{display:block;max-width:none}nav{display:none}.card{box-shadow:none;break-inside:avoid}header{padding:28px}.diagram{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Understanding LSTM and GRU Neural Networks</h1>
+  <p>A step-by-step technical manual covering sequence data, recurrent state, gates, forward propagation, loss calculation, backpropagation through time, gradient flow, and weight updates—with diagrams and worked examples.</p>
+</header>
+<div class="layout">
+<nav>
+<strong>Contents</strong>
+<a href="#overview">1. Big picture</a>
+<a href="#sequence">2. Sequence data and RNNs</a>
+<a href="#math">3. Building blocks</a>
+<a href="#lstm">4. LSTM architecture</a>
+<a href="#lstm-forward">5. LSTM forward pass</a>
+<a href="#gru">6. GRU architecture</a>
+<a href="#gru-forward">7. GRU forward pass</a>
+<a href="#training">8. Training and loss</a>
+<a href="#bptt">9. Backpropagation through time</a>
+<a href="#gradients">10. Gate gradients</a>
+<a href="#update">11. Weight adjustment</a>
+<a href="#example">12. Worked sequence example</a>
+<a href="#compare">13. LSTM vs GRU</a>
+<a href="#practice">14. Practical checklist</a>
+</nav>
+<main>
+<section class="card" id="overview">
+<h2>1. The big picture: why LSTM and GRU exist</h2>
+<p class="lead">LSTM (Long Short-Term Memory) and GRU (Gated Recurrent Unit) are recurrent neural-network architectures designed to learn from ordered data. They process one time step after another while carrying information forward.</p>
+<p>Examples include words in a sentence, sensor readings, stock-price observations, audio frames, and machine telemetry. The order matters: the meaning of an observation can depend on what happened earlier.</p>
+<div class="diagram">
+<svg viewBox="0 0 900 230" role="img" aria-label="Sequence processed from left to right with recurrent hidden state">
+<defs><marker id="arr" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#355b86"/></marker></defs>
+<text x="450" y="25" text-anchor="middle" font-size="17" font-weight="700" fill="#173b64">A sequence is processed in temporal order</text>
+<g font-size="14" text-anchor="middle">
+<rect x="35" y="55" width="110" height="48" rx="9" fill="#e0f2fe" stroke="#0284c7"/><text x="90" y="84" fill="#075985">x₁</text>
+<rect x="220" y="55" width="110" height="48" rx="9" fill="#e0f2fe" stroke="#0284c7"/><text x="275" y="84" fill="#075985">x₂</text>
+<rect x="405" y="55" width="110" height="48" rx="9" fill="#e0f2fe" stroke="#0284c7"/><text x="460" y="84" fill="#075985">x₃</text>
+<rect x="590" y="55" width="110" height="48" rx="9" fill="#e0f2fe" stroke="#0284c7"/><text x="645" y="84" fill="#075985">xₜ</text>
+<rect x="775" y="55" width="90" height="48" rx="9" fill="#f3e8ff" stroke="#9333ea"/><text x="820" y="84" fill="#6b21a8">…</text>
+<rect x="35" y="150" width="110" height="48" rx="9" fill="#dcfce7" stroke="#16a34a"/><text x="90" y="179" fill="#166534">h₁</text>
+<rect x="220" y="150" width="110" height="48" rx="9" fill="#dcfce7" stroke="#16a34a"/><text x="275" y="179" fill="#166534">h₂</text>
+<rect x="405" y="150" width="110" height="48" rx="9" fill="#dcfce7" stroke="#16a34a"/><text x="460" y="179" fill="#166534">h₃</text>
+<rect x="590" y="150" width="110" height="48" rx="9" fill="#dcfce7" stroke="#16a34a"/><text x="645" y="179" fill="#166534">hₜ</text>
+<path d="M90 103 V145 M145 174 H215 M275 103 V145 M330 174 H400 M460 103 V145 M515 174 H585 M645 103 V145 M700 174 H770" stroke="#355b86" stroke-width="2.5" fill="none" marker-end="url(#arr)"/>
+<path d="M90 145 C90 125 275 125 275 145 M275 145 C275 125 460 125 460 145 M460 145 C460 125 645 125 645 145" stroke="#16a34a" stroke-width="2" fill="none" stroke-dasharray="5 4"/>
+</g>
+<text x="450" y="222" text-anchor="middle" font-size="12" fill="#526078">Each hidden state summarizes useful information from the current input and previous context.</text>
+</svg>
+<div class="caption">Conceptual sequence flow. The recurrent state carries context from earlier time steps.</div>
+</div>
+<p>A basic recurrent neural network (RNN) can theoretically carry information across many steps, but in practice its gradients can become extremely small or large during training. This makes learning long-range dependencies difficult. LSTM and GRU use gates—learned control signals between 0 and 1—to regulate what information is retained, written, and exposed.</p>
+<div class="key"><b>Central idea:</b> the gates are not hand-written rules. Their values are calculated by neural-network layers whose weights are learned from training data.</div>
+</section>
+
+<section class="card" id="sequence">
+<h2>2. Sequence data and the recurrent neural network</h2>
+<h3>2.1 Representing a sequence</h3>
+<p>Suppose a temperature sensor reports one reading every minute. A training example might be:</p>
+<div class="eq">X = [x₁, x₂, x₃, …, xₜ] &nbsp;&nbsp; where each xₜ may contain several features</div>
+<p>For a multivariate sensor, one time-step vector could be <code>xₜ = [temperature, pressure, vibration]</code>. The model receives a vector at each step, not necessarily one scalar.</p>
+<h3>2.2 The simple RNN cell</h3>
+<div class="eq">hₜ = tanh(Wₓₕ xₜ + Wₕₕ hₜ₋₁ + bₕ)</div>
+<div class="diagram">
+<svg viewBox="0 0 850 250" role="img" aria-label="Simple recurrent neural network cell">
+<defs><marker id="a2" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L8 3z" fill="#355b86"/></marker></defs>
+<rect x="300" y="80" width="250" height="85" rx="14" fill="#e0f2fe" stroke="#0284c7" stroke-width="2"/>
+<text x="425" y="115" text-anchor="middle" font-size="19" font-weight="700" fill="#075985">RNN cell</text><text x="425" y="140" text-anchor="middle" font-size="13" fill="#075985">weighted sum + tanh</text>
+<rect x="45" y="95" width="110" height="55" rx="9" fill="#fef3c7" stroke="#d97706"/><text x="100" y="128" text-anchor="middle" font-size="16" fill="#92400e">xₜ</text>
+<rect x="695" y="95" width="110" height="55" rx="9" fill="#dcfce7" stroke="#16a34a"/><text x="750" y="128" text-anchor="middle" font-size="16" fill="#166534">hₜ</text>
+<path d="M155 122 H295 M550 122 H690" stroke="#355b86" stroke-width="2.5" marker-end="url(#a2)"/>
+<path d="M425 165 V215 H190 V122 H295" stroke="#16a34a" stroke-width="2.5" fill="none" marker-end="url(#a2)"/>
+<text x="420" y="237" text-anchor="middle" font-size="13" fill="#166534">previous hidden state hₜ₋₁ returns as recurrent input</text>
+</svg>
+<div class="caption">The same cell parameters are reused at every time step.</div>
+</div>
+<p><b>Notation:</b> <code>xₜ</code> is the current input, <code>hₜ₋₁</code> is the previous hidden state, <code>W</code> matrices are trainable weights, <code>b</code> is a bias, and <code>hₜ</code> is the new hidden state. A task-specific output layer can convert the hidden state into a prediction.</p>
+<h3>2.3 Unrolling through time</h3>
+<p>One recurrent cell is reused at each time step. “Unrolling” is a visualization of that repeated computation—not a collection of separately parameterized cells.</p>
+<div class="diagram">
+<svg viewBox="0 0 900 220" role="img" aria-label="Unrolled recurrent network across three time steps">
+<defs><marker id="a3" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L8 3z" fill="#355b86"/></marker></defs>
+<g font-size="14" text-anchor="middle">
+<rect x="45" y="60" width="150" height="70" rx="12" fill="#e0f2fe" stroke="#0284c7"/><text x="120" y="88" fill="#075985" font-weight="700">Cell (same W)</text><text x="120" y="110" fill="#075985">time 1</text>
+<rect x="375" y="60" width="150" height="70" rx="12" fill="#e0f2fe" stroke="#0284c7"/><text x="450" y="88" fill="#075985" font-weight="700">Cell (same W)</text><text x="450" y="110" fill="#075985">time 2</text>
+<rect x="705" y="60" width="150" height="70" rx="12" fill="#e0f2fe" stroke="#0284c7"/><text x="780" y="88" fill="#075985" font-weight="700">Cell (same W)</text><text x="780" y="110" fill="#075985">time 3</text>
+<text x="120" y="35" fill="#92400e">x₁</text><text x="450" y="35" fill="#92400e">x₂</text><text x="780" y="35" fill="#92400e">x₃</text>
+<text x="120" y="165" fill="#166534">h₁</text><text x="450" y="165" fill="#166534">h₂</text><text x="780" y="165" fill="#166534">h₃</text>
+<path d="M195 95 H370 M525 95 H700" stroke="#355b86" stroke-width="2.5" marker-end="url(#a3)"/>
+<path d="M120 130 V155 M450 130 V155 M780 130 V155" stroke="#16a34a" stroke-width="2"/>
+<text x="285" y="82" fill="#355b86">h₁ →</text><text x="615" y="82" fill="#355b86">h₂ →</text>
+<path d="M120 185 V205 H450 V185 M450 185 V205 H780 V185" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#a3)"/>
+</g></svg>
+<div class="caption">The arrows between cells represent state passed forward. Parameters are shared across time.</div>
+</div>
+</section>
+
+<section class="card" id="math">
+<h2>3. Mathematical building blocks</h2>
+<h3>3.1 Vectors, matrices, and dimensions</h3>
+<p>Assume input size is <code>d</code> and hidden-state size is <code>H</code>. Then <code>xₜ ∈ Rᵈ</code> and <code>hₜ ∈ Rᴴ</code>. A gate needs one output per hidden unit, so its weight matrices map the combined input and previous state to H values.</p>
+<table><tr><th>Object</th><th>Typical shape</th><th>Meaning</th></tr>
+<tr><td>xₜ</td><td>(d,)</td><td>Input feature vector at time t</td></tr>
+<tr><td>hₜ, cₜ</td><td>(H,)</td><td>Hidden state and (for LSTM) cell memory</td></tr>
+<tr><td>Wₓ</td><td>(H, d)</td><td>Weights from current input</td></tr>
+<tr><td>Wₕ</td><td>(H, H)</td><td>Weights from previous hidden state</td></tr>
+<tr><td>b</td><td>(H,)</td><td>Bias vector</td></tr></table>
+<h3>3.2 Activation functions</h3>
+<div class="cols">
+<div class="mini"><b>Sigmoid</b><div class="eq">σ(z) = 1 / (1 + e⁻ᶻ)</div><p>Maps values to (0, 1). It is useful for gates because a gate can act like a soft “off-to-on” control.</p></div>
+<div class="mini"><b>Hyperbolic tangent</b><div class="eq">tanh(z) = (eᶻ − e⁻ᶻ) / (eᶻ + e⁻ᶻ)</div><p>Maps values to (−1, 1). It creates signed candidate information and bounded hidden values.</p></div>
+</div>
+<p>For example, a sigmoid output of 0.95 mostly passes a value; 0.05 mostly blocks it; 0.5 passes roughly half. These are continuous differentiable controls, not hard binary switches.</p>
+<h3>3.3 Element-wise operations</h3>
+<p>The symbol <code>⊙</code> means element-wise multiplication: each component is multiplied by the corresponding component. The symbol <code>+</code> adds vectors component by component. Gate values are normally applied element by element, not as a single scalar for the entire memory.</p>
+</section>
+
+<section class="card" id="lstm">
+<h2>4. LSTM architecture: two kinds of state and three gates</h2>
+<p>An LSTM maintains two state vectors:</p>
+<ul><li><b>Cell state cₜ:</b> the long-term memory pathway. It is updated through a controlled additive operation.</li><li><b>Hidden state hₜ:</b> the exposed representation passed to the next time step and often used by the output layer.</li></ul>
+<p>At each time step, an LSTM computes a forget gate, an input gate, a candidate memory, and an output gate.</p>
+<div class="diagram">
+<svg viewBox="0 0 960 450" role="img" aria-label="LSTM cell diagram showing forget, input, candidate, cell state, output gate and hidden state">
+<defs><marker id="larr" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L8 3z" fill="#355b86"/></marker></defs>
+<rect x="30" y="30" width="900" height="390" rx="16" fill="#fff" stroke="#dce3ef"/>
+<path d="M70 105 H885" stroke="#16a34a" stroke-width="5" fill="none" marker-end="url(#larr)"/>
+<text x="475" y="85" text-anchor="middle" font-size="15" fill="#166534" font-weight="700">Cell state cₜ: controlled memory highway</text>
+<rect x="85" y="145" width="145" height="58" rx="10" fill="#fee2e2" stroke="#dc2626"/><text x="157" y="170" text-anchor="middle" font-size="15" font-weight="700" fill="#991b1b">Forget gate</text><text x="157" y="190" text-anchor="middle" font-size="12" fill="#991b1b">fₜ</text>
+<rect x="290" y="145" width="145" height="58" rx="10" fill="#dbeafe" stroke="#2563eb"/><text x="362" y="170" text-anchor="middle" font-size="15" font-weight="700" fill="#1e40af">Input gate</text><text x="362" y="190" text-anchor="middle" font-size="12" fill="#1e40af">iₜ</text>
+<rect x="485" y="145" width="145" height="58" rx="10" fill="#f3e8ff" stroke="#9333ea"/><text x="557" y="170" text-anchor="middle" font-size="15" font-weight="700" fill="#6b21a8">Candidate</text><text x="557" y="190" text-anchor="middle" font-size="12" fill="#6b21a8">gₜ</text>
+<rect x="700" y="145" width="145" height="58" rx="10" fill="#ffedd5" stroke="#ea580c"/><text x="772" y="170" text-anchor="middle" font-size="15" font-weight="700" fill="#9a3412">Output gate</text><text x="772" y="190" text-anchor="middle" font-size="12" fill="#9a3412">oₜ</text>
+<circle cx="245" cy="105" r="19" fill="#fff" stroke="#16a34a" stroke-width="2"/><text x="245" y="111" text-anchor="middle" font-size="18" fill="#166534">×</text>
+<circle cx="460" cy="105" r="19" fill="#fff" stroke="#16a34a" stroke-width="2"/><text x="460" y="111" text-anchor="middle" font-size="18" fill="#166534">+</text>
+<circle cx="665" cy="105" r="19" fill="#fff" stroke="#16a34a" stroke-width="2"/><text x="665" y="111" text-anchor="middle" font-size="18" fill="#166534">×</text>
+<path d="M157 203 V255 H245 V125 M362 203 V285 H460 V125 M557 203 V310 H460 V125 M772 203 V340 H665 V125" stroke="#355b86" stroke-width="2" fill="none" marker-end="url(#larr)"/>
+<path d="M460 124 V105" stroke="#16a34a" stroke-width="2"/>
+<rect x="350" y="325" width="220" height="50" rx="9" fill="#ecfdf5" stroke="#16a34a"/><text x="460" y="355" text-anchor="middle" font-size="16" font-weight="700" fill="#166534">new cell state cₜ</text>
+<path d="M665 124 V325 H570" stroke="#355b86" stroke-width="2" fill="none" marker-end="url(#larr)"/>
+<text x="480" y="400" text-anchor="middle" font-size="13" fill="#526078">Simplified conceptual layout; equations below define the exact computation.</text>
+</svg>
+<div class="caption">LSTM gate logic. The equations are the authoritative specification; this diagram emphasizes the roles of the gates.</div>
+</div>
+<h3>4.1 Forget gate: what old memory should remain?</h3>
+<div class="eq">fₜ = σ(W_f xₜ + U_f hₜ₋₁ + b_f)</div>
+<p>The forget gate compares the current input with the previous hidden state and produces values between zero and one. Each component controls the corresponding component of old cell memory. A value near 1 retains it; a value near 0 removes most of it.</p>
+<h3>4.2 Input gate: how much new information should be written?</h3>
+<div class="eq">iₜ = σ(W_i xₜ + U_i hₜ₋₁ + b_i)</div>
+<p>The input gate determines how strongly candidate information is written into the cell state.</p>
+<h3>4.3 Candidate memory: what new information is available?</h3>
+<div class="eq">gₜ = tanh(W_g xₜ + U_g hₜ₋₁ + b_g)</div>
+<p>The candidate vector proposes new content. It is not automatically stored in full: the input gate controls how much is accepted.</p>
+<h3>4.4 Cell-state update: combine retained and new information</h3>
+<div class="eq">cₜ = fₜ ⊙ cₜ₋₁ + iₜ ⊙ gₜ</div>
+<p>This is the key LSTM update. First, old memory is filtered by the forget gate. Second, candidate memory is filtered by the input gate. The two terms are added to form the new cell state.</p>
+<h3>4.5 Output gate: what part of memory should be exposed?</h3>
+<div class="eq">oₜ = σ(W_o xₜ + U_o hₜ₋₁ + b_o)<br>hₜ = oₜ ⊙ tanh(cₜ)</div>
+<p>The cell state is passed through tanh to bound it, then multiplied by the output gate. The resulting hidden state is the exposed summary for this time step.</p>
+<div class="key"><b>Remember:</b> forget controls old memory; input controls writing; candidate proposes content; output controls what becomes the hidden state.</div>
+</section>
+
+<section class="card" id="lstm-forward">
+<h2>5. LSTM forward pass, step by step</h2>
+<p>Forward propagation means calculating the network's states and prediction from the input sequence using the current weights. No weights change during this pass.</p>
+<div class="step"><div class="num">1</div><div><b>Initialize the states.</b><br>At the start of a sequence, choose <code>h₀</code> and <code>c₀</code>. Commonly both are zero vectors; they can also be learned or carried from a previous chunk in stateful training.</div></div>
+<div class="step"><div class="num">2</div><div><b>Read the current vector xₜ.</b><br>At time step t, take the next observation and pair it with <code>hₜ₋₁</code>. The cell does not normally receive <code>cₜ₋₁</code> in every gate equation in the standard LSTM formulation.</div></div>
+<div class="step"><div class="num">3</div><div><b>Calculate four affine transformations.</b><br>Each gate/candidate has its own input weights, recurrent weights, and bias. Apply sigmoid to f, i, o and tanh to g.</div></div>
+<div class="step"><div class="num">4</div><div><b>Filter old memory.</b><br>Calculate <code>fₜ ⊙ cₜ₋₁</code>. This is the retained part of the previous cell state.</div></div>
+<div class="step"><div class="num">5</div><div><b>Prepare and filter new memory.</b><br>Calculate <code>iₜ ⊙ gₜ</code>. This is the information admitted into memory at the current step.</div></div>
+<div class="step"><div class="num">6</div><div><b>Add the memory contributions.</b><br>Calculate <code>cₜ = fₜ ⊙ cₜ₋₁ + iₜ ⊙ gₜ</code>.</div></div>
+<div class="step"><div class="num">7</div><div><b>Expose the hidden state.</b><br>Calculate <code>hₜ = oₜ ⊙ tanh(cₜ)</code>. Pass this hidden state to the next time step.</div></div>
+<div class="step"><div class="num">8</div><div><b>Repeat for the next observation.</b><br>Use <code>hₜ</code> and <code>cₜ</code> as the previous states for time t+1.</div></div>
+<h3>5.1 Numeric mini-example for one memory component</h3>
+<p>Assume a single cell component has the following values (chosen only to illustrate the arithmetic):</p>
+<table><tr><th>Quantity</th><th>Value</th><th>Interpretation</th></tr>
+<tr><td>Previous memory cₜ₋₁</td><td>0.80</td><td>Old stored information</td></tr><tr><td>Forget gate fₜ</td><td>0.75</td><td>Retain 75% of old memory</td></tr><tr><td>Input gate iₜ</td><td>0.40</td><td>Admit 40% of candidate</td></tr><tr><td>Candidate gₜ</td><td>0.50</td><td>Proposed new content</td></tr><tr><td>Output gate oₜ</td><td>0.60</td><td>Expose 60% of transformed memory</td></tr></table>
+<div class="eq">Retained old memory = 0.75 × 0.80 = 0.60<br>Accepted new memory = 0.40 × 0.50 = 0.20<br>New cell state cₜ = 0.60 + 0.20 = 0.80<br>Hidden state hₜ = 0.60 × tanh(0.80) ≈ 0.60 × 0.664 = 0.398</div>
+<p>This arithmetic is performed independently for every hidden dimension. In a real network, the gate values are produced by learned matrix operations and vary with the input and context.</p>
+</section>
+
+<section class="card" id="gru">
+<h2>6. GRU architecture: a more compact gated cell</h2>
+<p>A GRU (Gated Recurrent Unit) combines the memory and exposed representation into one hidden state. It usually has two gates:</p>
+<ul><li><b>Update gate zₜ:</b> controls how much of the new candidate replaces the old hidden state.</li><li><b>Reset gate rₜ:</b> controls how much previous hidden information is used when constructing the candidate.</li></ul>
+<p>There is no separate cell-state vector in a standard GRU.</p>
+<div class="diagram">
+<svg viewBox="0 0 900 350" role="img" aria-label="GRU cell showing reset gate, update gate, candidate, and interpolation">
+<defs><marker id="garr" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L8 3z" fill="#355b86"/></marker></defs>
+<rect x="30" y="25" width="840" height="300" rx="15" fill="#fff" stroke="#dce3ef"/>
+<rect x="80" y="65" width="155" height="55" rx="9" fill="#dbeafe" stroke="#2563eb"/><text x="157" y="98" text-anchor="middle" font-size="16" font-weight="700" fill="#1e40af">Update gate zₜ</text>
+<rect x="80" y="175" width="155" height="55" rx="9" fill="#ffedd5" stroke="#ea580c"/><text x="157" y="208" text-anchor="middle" font-size="16" font-weight="700" fill="#9a3412">Reset gate rₜ</text>
+<rect x="350" y="175" width="165" height="55" rx="9" fill="#f3e8ff" stroke="#9333ea"/><text x="432" y="208" text-anchor="middle" font-size="16" font-weight="700" fill="#6b21a8">Candidate h̃ₜ</text>
+<circle cx="650" cy="145" r="25" fill="#ecfdf5" stroke="#16a34a" stroke-width="2"/><text x="650" y="152" text-anchor="middle" font-size="22" fill="#166534">Σ</text>
+<rect x="735" y="118" width="105" height="55" rx="9" fill="#dcfce7" stroke="#16a34a"/><text x="787" y="151" text-anchor="middle" font-size="16" font-weight="700" fill="#166534">hₜ</text>
+<text x="65" y="50" font-size="13" fill="#526078">xₜ, hₜ₋₁</text>
+<path d="M235 92 H610 V125 M235 202 H345 M515 202 H615 V165 M650 120 V65 H270" stroke="#355b86" stroke-width="2" fill="none" marker-end="url(#garr)"/>
+<path d="M650 170 V270 H610" stroke="#355b86" stroke-width="2" fill="none"/>
+<path d="M80 270 H610" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#garr)"/>
+<text x="350" y="290" text-anchor="middle" font-size="13" fill="#166534">old hidden state and candidate are blended</text>
+<text x="785" y="198" text-anchor="middle" font-size="12" fill="#526078">new state</text>
+</svg>
+<div class="caption">A conceptual GRU flow. The update equation below defines the exact interpolation.</div>
+</div>
+<h3>6.1 Update gate</h3>
+<div class="eq">zₜ = σ(W_z xₜ + U_z hₜ₋₁ + b_z)</div>
+<p>The update gate determines the blend between old hidden state and candidate. Be aware that some references use the opposite convention (z meaning “keep old” rather than “use candidate”). The equations in this manual use z as the candidate/new-information proportion.</p>
+<h3>6.2 Reset gate</h3>
+<div class="eq">rₜ = σ(W_r xₜ + U_r hₜ₋₁ + b_r)</div>
+<p>The reset gate decides how much of the previous hidden state contributes to the candidate. A low reset value suppresses that component of the past when forming the candidate.</p>
+<h3>6.3 Candidate hidden state</h3>
+<div class="eq">h̃ₜ = tanh(W_h xₜ + U_h (rₜ ⊙ hₜ₋₁) + b_h)</div>
+<p>The previous hidden state is first filtered by the reset gate, then combined with the current input to form candidate content.</p>
+<h3>6.4 Final hidden-state blend</h3>
+<div class="eq">hₜ = (1 − zₜ) ⊙ hₜ₋₁ + zₜ ⊙ h̃ₜ</div>
+<p>Each component interpolates between the old state and the candidate. If z is close to zero, the old state is mostly retained. If z is close to one, the candidate is mostly used.</p>
+</section>
+
+<section class="card" id="gru-forward">
+<h2>7. GRU forward pass, step by step</h2>
+<div class="step"><div class="num">1</div><div><b>Initialize h₀.</b> Usually use a zero vector unless the application uses a learned or carried initial state.</div></div>
+<div class="step"><div class="num">2</div><div><b>Read xₜ and previous state hₜ₋₁.</b> Both are inputs to the gate calculations.</div></div>
+<div class="step"><div class="num">3</div><div><b>Calculate zₜ.</b> Apply the update-gate affine transformation and sigmoid. This decides the candidate-versus-old-state blend.</div></div>
+<div class="step"><div class="num">4</div><div><b>Calculate rₜ.</b> Apply the reset-gate affine transformation and sigmoid. This controls past information used in the candidate.</div></div>
+<div class="step"><div class="num">5</div><div><b>Filter the old state.</b> Calculate <code>rₜ ⊙ hₜ₋₁</code>.</div></div>
+<div class="step"><div class="num">6</div><div><b>Calculate candidate h̃ₜ.</b> Combine current input with filtered previous state, then apply tanh.</div></div>
+<div class="step"><div class="num">7</div><div><b>Blend old state and candidate.</b> Calculate <code>(1−zₜ)⊙hₜ₋₁ + zₜ⊙h̃ₜ</code>.</div></div>
+<div class="step"><div class="num">8</div><div><b>Pass hₜ forward.</b> Repeat at the next time step, and use the appropriate hidden state for prediction.</div></div>
+<h3>7.1 Numeric mini-example</h3>
+<p>For one hidden component, suppose <code>hₜ₋₁ = 0.20</code>, <code>h̃ₜ = 0.80</code>, and <code>zₜ = 0.25</code>.</p>
+<div class="eq">hₜ = (1 − 0.25) × 0.20 + 0.25 × 0.80<br>= 0.75 × 0.20 + 0.25 × 0.80<br>= 0.15 + 0.20 = 0.35</div>
+<p>The result is closer to the old state because the update gate assigned only 25% weight to the candidate.</p>
+</section>
+
+<section class="card" id="training">
+<h2>8. How LSTM and GRU learn</h2>
+<p>The forward pass calculates predictions. Learning is the process of changing the trainable parameters so predictions become more accurate on training examples.</p>
+<h3>8.1 Parameters that are learned</h3>
+<p>For LSTM, the model learns the input and recurrent weight matrices and biases for the forget, input, candidate, and output transformations. For GRU, it learns the corresponding parameters for the update, reset, and candidate transformations. A prediction head has its own parameters too.</p>
+<h3>8.2 Convert the final state into a prediction</h3>
+<p>For sequence classification, the final hidden state may feed a dense layer:</p>
+<div class="eq">logits = W_y h_T + b_y<br>p = softmax(logits)</div>
+<p>For binary classification, a single logit with sigmoid is also common. For regression, the output layer may be linear. For per-time-step prediction, an output head can be applied to every <code>hₜ</code>, not only the final one.</p>
+<h3>8.3 Calculate the loss</h3>
+<p>The loss compares predictions with target labels. For a classification task with one-hot target y and predicted probabilities p, cross-entropy is:</p>
+<div class="eq">L = − Σᵢ yᵢ log(pᵢ)</div>
+<p>For a scalar regression target, mean squared error is a common choice:</p>
+<div class="eq">MSE = (1/N) Σₙ (ŷₙ − yₙ)²</div>
+<p>The loss is a scalar score for the current batch. The optimizer tries to reduce it across many batches and epochs.</p>
+<div class="diagram">
+<svg viewBox="0 0 900 190" role="img" aria-label="Training loop from input through model, prediction, loss, gradients and optimizer update">
+<defs><marker id="tarr" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L8 3z" fill="#355b86"/></marker></defs>
+<g font-size="14" text-anchor="middle">
+<rect x="15" y="55" width="125" height="60" rx="9" fill="#e0f2fe" stroke="#0284c7"/><text x="77" y="90" fill="#075985">Sequence X</text>
+<rect x="185" y="55" width="125" height="60" rx="9" fill="#ede9fe" stroke="#7c3aed"/><text x="247" y="90" fill="#5b21b6">LSTM / GRU</text>
+<rect x="355" y="55" width="125" height="60" rx="9" fill="#dcfce7" stroke="#16a34a"/><text x="417" y="90" fill="#166534">Prediction</text>
+<rect x="525" y="55" width="125" height="60" rx="9" fill="#fef3c7" stroke="#d97706"/><text x="587" y="90" fill="#92400e">Loss</text>
+<rect x="695" y="55" width="175" height="60" rx="9" fill="#fee2e2" stroke="#dc2626"/><text x="782" y="90" fill="#991b1b">Gradients + optimizer</text>
+<path d="M140 85 H180 M310 85 H350 M480 85 H520 M650 85 H690" stroke="#355b86" stroke-width="2.5" marker-end="url(#tarr)"/>
+<path d="M782 115 V155 H247 V120" stroke="#16a34a" stroke-width="2.5" fill="none" marker-end="url(#tarr)"/>
+<text x="515" y="178" text-anchor="middle" font-size="13" fill="#166534">updated parameters are used in the next training pass</text>
+</g></svg>
+<div class="caption">One optimization cycle. In practice, the process repeats over batches and epochs.</div>
+</div>
+</section>
+
+<section class="card" id="bptt">
+<h2>9. Backpropagation through time (BPTT)</h2>
+<p>Backpropagation through time is ordinary reverse-mode differentiation applied to the unrolled recurrent computation graph. The important difference from a feed-forward network is that a state at time t depends on earlier states, and the same parameter matrices are reused at every time step.</p>
+<h3>9.1 Why gradients travel backward through time</h3>
+<p>If the loss is calculated from the final prediction, the final hidden state depends on the previous hidden state, which depends on the one before it. Therefore, the loss can depend on parameters used at every time step.</p>
+<div class="diagram">
+<svg viewBox="0 0 900 245" role="img" aria-label="Forward states move left to right and gradients move right to left">
+<defs><marker id="fwd" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L8 3z" fill="#0284c7"/></marker><marker id="bwd" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L8 3z" fill="#dc2626"/></marker></defs>
+<g font-size="14" text-anchor="middle">
+<rect x="55" y="55" width="145" height="65" rx="10" fill="#e0f2fe" stroke="#0284c7"/><text x="127" y="83" fill="#075985" font-weight="700">time 1</text><text x="127" y="104" fill="#075985">h₁</text>
+<rect x="375" y="55" width="145" height="65" rx="10" fill="#e0f2fe" stroke="#0284c7"/><text x="447" y="83" fill="#075985" font-weight="700">time 2</text><text x="447" y="104" fill="#075985">h₂</text>
+<rect x="695" y="55" width="145" height="65" rx="10" fill="#e0f2fe" stroke="#0284c7"/><text x="767" y="83" fill="#075985" font-weight="700">time 3</text><text x="767" y="104" fill="#075985">h₃ → loss</text>
+<path d="M200 87 H370 M520 87 H690" stroke="#0284c7" stroke-width="3" marker-end="url(#fwd)"/>
+<path d="M690 145 H525 M370 145 H205" stroke="#dc2626" stroke-width="3" marker-end="url(#bwd)"/>
+<text x="450" y="38" fill="#075985">forward computation →</text>
+<text x="450" y="180" fill="#b91c1c">← backward gradient flow</text>
+<text x="450" y="220" fill="#526078">Each time-step contribution is accumulated for the shared weights.</text>
+</g></svg>
+<div class="caption">Forward states are computed in chronological order; gradients are propagated in reverse order.</div>
+</div>
+<h3>9.2 Chain rule through a recurrent step</h3>
+<p>For a simple recurrence <code>hₜ = φ(Wxₜ + Uhₜ₋₁ + b)</code>, the gradient from a later state to an earlier state contains a factor involving the recurrent matrix U and activation derivative. Across many steps, these factors are multiplied repeatedly.</p>
+<div class="eq">∂L/∂hₜ₋₁ = (∂hₜ/∂hₜ₋₁)ᵀ (∂L/∂hₜ) + any direct loss contribution at t−1</div>
+<p>For multiple time steps, the chain includes products such as:</p>
+<div class="eq">∂h_T / ∂h_t = (∂h_T/∂h_{T−1}) · … · (∂h_{t+1}/∂h_t)</div>
+<h3>9.3 Vanishing and exploding gradients</h3>
+<ul><li><b>Vanishing gradients:</b> repeated multiplication by factors with magnitude below one can shrink gradients toward zero. Earlier time steps then receive weak learning signals.</li><li><b>Exploding gradients:</b> repeated multiplication by factors with large magnitude can make gradients enormous, destabilizing training.</li></ul>
+<p>LSTM's additive cell-state path and its forget gate can make long-range gradient transport easier than in a plain RNN. GRU's gated additive blend provides a related mechanism. Neither architecture guarantees perfect long-term memory; gate saturation, sequence length, initialization, data, and optimization still matter.</p>
+<h3>9.4 Full-sequence BPTT versus truncated BPTT</h3>
+<p>Full BPTT differentiates through the entire unrolled sequence. For long streams, this can consume substantial memory and computation. Truncated BPTT divides a long sequence into chunks and backpropagates through a limited number of steps. The hidden state can be carried between chunks while its gradient history is detached. This saves resources but limits how far gradients can assign credit.</p>
+</section>
+
+<section class="card" id="gradients">
+<h2>10. How gate gradients are calculated</h2>
+<p>Automatic-differentiation libraries calculate these derivatives for you, but understanding the structure explains what the optimizer is learning. Below, gradients are written as vectors; multiplication between gate vectors is element-wise unless stated otherwise.</p>
+<h3>10.1 Derivatives of the activation functions</h3>
+<div class="eq">If a = σ(z), then ∂a/∂z = a ⊙ (1 − a)<br>If a = tanh(z), then ∂a/∂z = 1 − a ⊙ a</div>
+<p>These derivatives are applied component by component. They convert the gradient arriving at an activation output into a gradient for its pre-activation value.</p>
+<h3>10.2 LSTM: local gradient through the cell update</h3>
+<p>Recall:</p>
+<div class="eq">cₜ = fₜ ⊙ cₜ₋₁ + iₜ ⊙ gₜ<br>hₜ = oₜ ⊙ tanh(cₜ)</div>
+<p>Let <code>δcₜ</code> denote the total gradient arriving at the cell state, including the gradient through the hidden output and the gradient arriving from the next time step. The local contributions are:</p>
+<div class="eq">∂L/∂oₜ = (∂L/∂hₜ) ⊙ tanh(cₜ)<br>∂L/∂cₜ includes (∂L/∂hₜ) ⊙ oₜ ⊙ [1 − tanh(cₜ)²]<br>∂L/∂fₜ = δcₜ ⊙ cₜ₋₁<br>∂L/∂iₜ = δcₜ ⊙ gₜ<br>∂L/∂gₜ = δcₜ ⊙ iₜ</div>
+<p>Then pass through the gate activations to obtain gradients of their pre-activation values:</p>
+<div class="eq">δa_f = (∂L/∂fₜ) ⊙ fₜ ⊙ (1 − fₜ)<br>δa_i = (∂L/∂iₜ) ⊙ iₜ ⊙ (1 − iₜ)<br>δa_o = (∂L/∂oₜ) ⊙ oₜ ⊙ (1 − oₜ)<br>δa_g = (∂L/∂gₜ) ⊙ (1 − gₜ²)</div>
+<p>Here each <code>a</code> is the value before sigmoid or tanh. The total <code>δcₜ</code> must also include the recurrent gradient arriving from later time steps. In particular, the direct cell-state path contributes <code>δcₜ₊₁ ⊙ fₜ₊₁</code> to the previous cell-state gradient.</p>
+<h3>10.3 GRU: local gradient through the blend</h3>
+<p>Recall the chosen GRU convention:</p>
+<div class="eq">hₜ = (1 − zₜ) ⊙ hₜ₋₁ + zₜ ⊙ h̃ₜ</div>
+<p>If <code>δhₜ = ∂L/∂hₜ</code> is the gradient arriving at the new hidden state, the direct local contributions are:</p>
+<div class="eq">∂L/∂zₜ = δhₜ ⊙ (h̃ₜ − hₜ₋₁)<br>∂L/∂h̃ₜ = δhₜ ⊙ zₜ<br>direct ∂L/∂hₜ₋₁ = δhₜ ⊙ (1 − zₜ)</div>
+<p>The candidate also depends on the reset-filtered previous state, and the gates depend on the previous state. Backpropagation therefore adds those indirect paths to the gradient for <code>hₜ₋₁</code>. For the reset gate, the chain continues through <code>rₜ ⊙ hₜ₋₁</code> and through tanh.</p>
+<h3>10.4 From pre-activation gradients to matrix gradients</h3>
+<p>For any gate with pre-activation <code>aₜ = W xₜ + U hₜ₋₁ + b</code> and pre-activation gradient <code>δₜ = ∂L/∂aₜ</code>:</p>
+<div class="eq">∂L/∂W = δₜ xₜᵀ<br>∂L/∂U = δₜ hₜ₋₁ᵀ<br>∂L/∂b = δₜ</div>
+<p>Across a sequence, sum these contributions over all time steps. Across a batch, also sum or average across examples according to the loss reduction used. The shared parameter receives a contribution from every place it was used.</p>
+</section>
+
+<section class="card" id="update">
+<h2>11. How weights and biases are adjusted</h2>
+<h3>11.1 Gradient descent</h3>
+<p>Once the loss gradient for a parameter is known, a basic gradient-descent update is:</p>
+<div class="eq">θ_new = θ_old − η · ∂L/∂θ</div>
+<p><code>θ</code> represents any trainable weight or bias; <code>η</code> is the learning rate. The gradient points toward increasing loss locally, so the minus sign moves in the opposite direction.</p>
+<h3>11.2 Small numeric weight-update example</h3>
+<p>Suppose one weight is 0.40, its batch gradient is +0.20, and the learning rate is 0.05:</p>
+<div class="eq">w_new = 0.40 − 0.05 × 0.20 = 0.39</div>
+<p>If the gradient were negative, the weight would increase. Every parameter is updated according to its own gradient.</p>
+<h3>11.3 Mini-batches and epochs</h3>
+<ol><li>Take a mini-batch of sequences and targets.</li><li>Run forward propagation to compute predictions.</li><li>Calculate the batch loss.</li><li>Run BPTT to calculate gradients for all trainable parameters.</li><li>Optionally clip gradients if their global norm is too large.</li><li>Use an optimizer to update parameters.</li><li>Repeat for the next batch. One full pass through the training set is an epoch.</li></ol>
+<h3>11.4 Adam optimizer</h3>
+<p>Adam maintains moving averages of gradients and squared gradients. In simplified notation:</p>
+<div class="eq">mₜ = β₁mₜ₋₁ + (1−β₁)gₜ<br>vₜ = β₂vₜ₋₁ + (1−β₂)gₜ²<br>θₜ = θₜ₋₁ − η · m̂ₜ / (√v̂ₜ + ε)</div>
+<p><code>gₜ</code> is the current gradient; <code>m̂</code> and <code>v̂</code> are bias-corrected estimates; <code>β₁</code>, <code>β₂</code>, and <code>ε</code> are optimizer settings. Adam is widely used, but it is not automatically best for every dataset.</p>
+<h3>11.5 Gradient clipping</h3>
+<p>When the gradient norm exceeds a threshold τ, global-norm clipping rescales the gradient:</p>
+<div class="eq">if ||g|| &gt; τ: &nbsp; g ← g × τ / ||g||</div>
+<p>This preserves the gradient direction while limiting its magnitude. Clipping is a common safeguard for recurrent networks.</p>
+<div class="warning"><b>Important distinction:</b> gates are recalculated for each input and state during every forward pass. The gate values are temporary activations. The weights and biases that produce them are the persistent trainable parameters that the optimizer updates.</div>
+</section>
+
+<section class="card" id="example">
+<h2>12. Worked end-to-end sequence example</h2>
+<p>Imagine classifying a short machine-sensor sequence as either <b>normal</b> or <b>anomalous</b>. Each observation contains temperature, vibration, and pressure. A model reads five time steps.</p>
+<div class="diagram">
+<svg viewBox="0 0 900 210" role="img" aria-label="Five sensor observations fed into a recurrent model then a classification head">
+<defs><marker id="exarr" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L8 3z" fill="#355b86"/></marker></defs>
+<g font-size="13" text-anchor="middle">
+<g fill="#e0f2fe" stroke="#0284c7"><rect x="15" y="45" width="105" height="55" rx="8"/><rect x="135" y="45" width="105" height="55" rx="8"/><rect x="255" y="45" width="105" height="55" rx="8"/><rect x="375" y="45" width="105" height="55" rx="8"/><rect x="495" y="45" width="105" height="55" rx="8"/></g>
+<g fill="#075985"><text x="67" y="68">x₁</text><text x="67" y="86">3 features</text><text x="187" y="68">x₂</text><text x="187" y="86">3 features</text><text x="307" y="68">x₃</text><text x="307" y="86">3 features</text><text x="427" y="68">x₄</text><text x="427" y="86">3 features</text><text x="547" y="68">x₅</text><text x="547" y="86">3 features</text></g>
+<path d="M120 72 H130 M240 72 H250 M360 72 H370 M480 72 H490" stroke="#355b86" stroke-width="2" marker-end="url(#exarr)"/>
+<rect x="650" y="35" width="125" height="75" rx="10" fill="#ede9fe" stroke="#7c3aed"/><text x="712" y="65" fill="#5b21b6" font-weight="700">LSTM / GRU</text><text x="712" y="85" fill="#5b21b6">hidden state</text>
+<rect x="800" y="35" width="85" height="75" rx="10" fill="#dcfce7" stroke="#16a34a"/><text x="842" y="65" fill="#166534">class</text><text x="842" y="85" fill="#166534">probability</text>
+<path d="M600 72 H645 M775 72 H795" stroke="#355b86" stroke-width="2.5" marker-end="url(#exarr)"/>
+<text x="450" y="155" fill="#526078">Training label: normal / anomalous</text>
+<text x="450" y="180" fill="#526078">Prediction error creates gradients that flow backward through the five steps.</text>
+</g></svg>
+</div>
+<h3>12.1 One training example</h3>
+<ol><li>Normalize each sensor feature using statistics computed from the training set.</li><li>Arrange the five observations in chronological order as a tensor with shape approximately <code>(batch, time, features)</code>.</li><li>Initialize the recurrent state and run the five forward steps.</li><li>Use the final hidden state as the sequence representation.</li><li>Pass it to a dense classifier and produce two class probabilities.</li><li>Compare probabilities with the known label using cross-entropy.</li><li>Backpropagate the loss through the classifier and all recurrent steps.</li><li>Update all model parameters, then continue with another batch.</li></ol>
+<h3>12.2 What the network may learn</h3>
+<p>The network is not explicitly told “remember a vibration rise for three steps.” It can learn gate patterns that preserve useful context, combine observations, and expose information that helps classification. The learned internal dimensions do not necessarily correspond to human-interpretable concepts.</p>
+</section>
+
+<section class="card" id="compare">
+<h2>13. LSTM versus GRU</h2>
+<table><tr><th>Property</th><th>LSTM</th><th>GRU</th></tr>
+<tr><td>State</td><td>Separate cell state c and hidden state h</td><td>One hidden state h</td></tr>
+<tr><td>Gates</td><td>Forget, input, output</td><td>Update, reset</td></tr>
+<tr><td>Candidate</td><td>Candidate cell content</td><td>Candidate hidden state</td></tr>
+<tr><td>Control</td><td>Separate control of memory retention, writing, and exposure</td><td>Combined state update with reset control for candidate formation</td></tr>
+<tr><td>Parameters</td><td>Usually more</td><td>Usually fewer</td></tr>
+<tr><td>Speed / memory</td><td>Can be heavier</td><td>Can be faster or lighter, depending on implementation and dimensions</td></tr>
+<tr><td>Performance</td><td>Can be strong for complex temporal dependencies</td><td>Can perform similarly; sometimes easier to train or tune</td></tr></table>
+<p>There is no universal winner. Compare them on a validation set using the same data split, preprocessing, evaluation metric, and reasonably tuned hyperparameters. Also consider inference latency, memory, and sequence length.</p>
+</section>
+
+<section class="card" id="practice">
+<h2>14. Practical training checklist</h2>
+<h3>Data preparation</h3>
+<ul><li>Keep time order intact; do not randomly shuffle individual time steps inside a sequence.</li><li>Split data by time, machine, person, or session as appropriate to prevent leakage between training and evaluation.</li><li>Fit normalization parameters on training data only, then apply them to validation and test data.</li><li>Use padding and masks for variable-length sequences so padded positions do not affect loss or state updates.</li><li>Choose sequence windows that capture the temporal context relevant to the task.</li></ul>
+<h3>Model and optimization</h3>
+<ul><li>Start with a modest hidden size and a simple baseline.</li><li>Choose whether the task needs one prediction per sequence or one prediction per time step.</li><li>Monitor training and validation loss, not training loss alone.</li><li>Use gradient clipping if exploding gradients appear.</li><li>Consider dropout between recurrent layers; recurrent dropout behavior varies by framework and implementation.</li><li>Use early stopping and preserve the best validation checkpoint.</li><li>Compare LSTM and GRU empirically rather than assuming one is superior.</li></ul>
+<h3>Common misunderstandings</h3>
+<details><summary>“The gates are fixed rules.”</summary><p>No. Gate values are computed from current input and previous state using learned weights. The values change from time step to time step.</p></details>
+<details><summary>“The cell stores a literal copy of past inputs.”</summary><p>No. The state is a learned vector representation. It may encode useful information about the past, but it is not a readable log of observations.</p></details>
+<details><summary>“The optimizer updates the gate values.”</summary><p>Not directly. It updates the weights and biases that generate gate values. Gate activations are recomputed on the next forward pass.</p></details>
+<details><summary>“One weight belongs to one time step.”</summary><p>Normally not. Recurrent parameters are shared across time. BPTT accumulates gradient contributions from all steps where a parameter was used.</p></details>
+<details><summary>“LSTM eliminates vanishing gradients.”</summary><p>It can improve gradient flow through its cell-state path, but does not eliminate all vanishing or exploding-gradient problems.</p></details>
+<h3>Summary: the full learning cycle</h3>
+<div class="key">
+<ol><li>Input sequence enters the recurrent cell in time order.</li><li>Gates calculate what to forget, write, reset, retain, or expose.</li><li>Hidden state (and LSTM cell state) carries context forward.</li><li>Output layer produces a prediction.</li><li>Loss measures prediction error.</li><li>BPTT sends gradients backward through time and accumulates them for shared weights.</li><li>Optimizer adjusts weights and biases.</li><li>Repeat until validation performance is satisfactory.</li></ol>
+</div>
+<p class="small">Notation note: GRU equations differ slightly between papers and software frameworks, especially in update-gate convention and the placement of reset-gate multiplication relative to the recurrent matrix. Always check the framework's documented cell definition when reproducing exact numerical results. The equations in this manual consistently use the convention stated in Section 6.</p>
+</section>
+</main>
+</div>
+<footer>Educational manual · LSTM and GRU sequence models · Equations and diagrams are self-contained in this HTML file.</footer>
+</body>
+</html>
