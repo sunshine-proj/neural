@@ -14,6 +14,7 @@ Each network's folder also holds an HTML guide to its mathematics.
 | `linear_ar_optimized/` | Linear autoregression (one linear neuron) | predict `data/timeseries.csv` | predict next value |
 | `mlp_optimized/` | MLP with a linear part, for forecasting | predict `data/timeseries.csv` | predict the next 10 values |
 | `tcn_optimized/` | Temporal convolutional network | predict `data/timeseries.csv` | predict the next 10 values |
+| `transformer/` | Transformer over patches of the window | predict `data/timeseries.csv` | predict the next 10 values |
 | `convolutional_nn/` | CNN | classify images in 3 classes | no |
 
 ## Requirements
@@ -347,14 +348,15 @@ over epochs to replay.
 cd mlp_optimized
 gcc -std=c99 -O2 -Wall -Wextra mlp_optimized.c ../common/timeseries.c \
     ../common/results.c ../common/cli.c ../common/least_squares.c \
-    ../common/optimizer.c ../common/block_training.c -o mlp_optimized -lm
+    ../common/optimizer.c ../common/block_training.c ../common/history.c \
+    -o mlp_optimized -lm
 ./mlp_optimized --forecast 200
 python mlp_optimized.py --forecast 200
 
 cd ../tcn_optimized
 gcc -std=c99 -O2 -Wall -Wextra tcn_optimized.c ../common/timeseries.c \
     ../common/results.c ../common/cli.c ../common/optimizer.c \
-    ../common/block_training.c -o tcn_optimized -lm
+    ../common/block_training.c ../common/history.c -o tcn_optimized -lm
 ./tcn_optimized --forecast 200
 python tcn_optimized.py --forecast 200
 ```
@@ -428,6 +430,60 @@ nonlinear test that a linear model cannot capture:
 The linear model is exact on the sum of sine waves; on the chaotic series
 the MLP and the TCN are 60 times better than it 50 steps ahead. Training
 takes a few seconds for the MLP and about a minute for the TCN.
+
+### Transformer
+
+```sh
+cd transformer
+gcc -std=c99 -O2 -Wall -Wextra transformer.c ../common/timeseries.c \
+    ../common/results.c ../common/cli.c ../common/optimizer.c \
+    ../common/block_training.c ../common/history.c -o transformer -lm
+./transformer --forecast 200
+./transformer --grad-check
+python transformer.py --forecast 200
+```
+
+Cuts the window into patches, turns each into a token, and lets the tokens
+exchange information through attention. Like the two networks above it
+predicts `--horizon` values at once, starts from "repeat the last value" and
+is written out by hand in C and in NumPy. It also divides each window by its
+own size, so calm and wild periods look alike.
+([math guide](transformer/transformer_math_guide.html))
+
+It takes the options of the [TCN](#forecasting-mlp-and-temporal-convolutional-network)
+except `--channels`, `--history` and `--history-every` (the viewer cannot draw
+attention), and adds:
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--patch P` | values per token; must divide `--window` | 4 |
+| `--width D` | numbers per token inside the network, 1 to 256 | 32 |
+| `--heads N` | attention heads; must divide `--width` | 4 |
+| `--layers N` | attention and feed-forward layers, 1 to 8 | 2 |
+
+With the default options its error 50 steps ahead (normalized MSE, Python) is
+0.006 on `data/timeseries.csv`, against 2.3 for repeating the last value, and
+0.016 against 0.56 on a Mackey-Glass series. Training takes about two minutes
+in Python.
+
+### Comparing the forecasts
+
+`comparison/compare_forecasts.py` loads the parameter files of any trained
+forecasting networks and scores them alike: same test positions, same units,
+1 to 50 steps ahead, next to repeating the last value. It needs NumPy and
+PyTorch, and LSTM or GRU files written by `lstm_gru.py`; its header comment
+explains the measures and options.
+
+```sh
+cd comparison
+python compare_forecasts.py --data ../data/timeseries.csv \
+    --output ../results/comparison.json \
+    "Transformer=../results/transformer_py_timeseries_params.txt" \
+    "TCN=../results/tcn_optimized_py_timeseries_params.txt"
+```
+
+[docs/market-forecast-comparison.html](docs/market-forecast-comparison.html)
+reports such a comparison of all networks on `market_data_02.csv`.
 
 ### Convolutional network (image classification)
 

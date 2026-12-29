@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Transformer — Mathematical Guide</title>
+<style>
+:root{--ink:#172033;--muted:#536176;--line:#d8e0eb;--blue:#2563eb;--teal:#0f766e;--purple:#7c3aed;--orange:#c2410c}
+*{box-sizing:border-box}body{margin:0;background:#f2f5f9;color:var(--ink);font:16px/1.65 system-ui,Arial,sans-serif}main{max-width:1050px;margin:28px auto;padding:0 18px 50px}.page{background:white;border:1px solid var(--line);border-radius:16px;padding:clamp(20px,4vw,46px);box-shadow:0 8px 28px #1720330b}h1{font-size:clamp(2rem,4vw,3rem);line-height:1.12;margin:.2em 0}h2{font-size:1.6rem;margin:2em 0 .5em;border-bottom:2px solid var(--line);padding-bottom:.25em}h3{margin:1.3em 0 .4em;color:#263b59}.lead,.muted{color:var(--muted)}.eyebrow{color:var(--blue);font-size:.8rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}.callout{background:#eef4ff;border-left:4px solid var(--blue);padding:13px 17px;margin:16px 0;border-radius:0 9px 9px 0}.note{background:#f8fafc;border:1px solid var(--line);padding:13px 16px;border-radius:9px;margin:14px 0}.eq{font:1.08rem Georgia,serif;text-align:center;background:#f8fafc;border:1px solid #e5eaf1;border-radius:8px;padding:11px;margin:10px 0;overflow-x:auto}.eqs{display:grid;gap:7px}table{width:100%;border-collapse:collapse;margin:13px 0;font-size:.94rem}th,td{border:1px solid var(--line);padding:8px 10px;text-align:left}th{background:#f1f5f9}svg{width:100%;height:auto;background:#fbfdff;border:1px solid var(--line);border-radius:12px;margin:14px 0}.caption{text-align:center;color:var(--muted);font-size:.88rem;margin-top:-8px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.card{border:1px solid var(--line);border-radius:10px;padding:14px}.card h3{margin-top:0}.toc{columns:2}.foot{border-top:1px solid var(--line);padding-top:14px;margin-top:30px;color:var(--muted);font-size:.9rem}@media(max-width:600px){main{margin:8px auto;padding:0 8px 25px}.page{padding:17px 14px}.toc{columns:1}table{font-size:.82rem}}@media print{body{background:white}.page{box-shadow:none;border:0;padding:0}main{margin:0;padding:0}h2{break-after:avoid}svg,.eq,.card{break-inside:avoid}}
+</style></head><body><main><article class="page">
+<div class="eyebrow">Neural networks · mathematical guide</div><h1>Transformers for forecasting</h1>
+<p class="lead">How a window of values becomes a handful of tokens, how attention lets them exchange information, and how the gradient flows back through all of it.</p>
+<div class="callout"><b>Central idea:</b> an RNN passes information along step by step and a TCN through fixed gaps. In a transformer every part of the window looks at every other part directly, and the network learns from the data where to look.</div>
+<h2>Contents</h2><ol class="toc"><li>From window to tokens</li><li>Layer normalization</li><li>Attention</li><li>Feed-forward step</li><li>Prediction</li><li>Backpropagation</li><li>Size and cost</li><li>What it can and cannot forecast</li></ol>
+
+<h2>1. From window to tokens</h2>
+<p>The window x<sub>1</sub> … x<sub>N</sub> is taken relative to its last value and divided by its own size, so the network sees a shape and not a level:</p>
+<div class="eqs"><div class="eq">s = √( (1/N) Σ<sub>i</sub> (x<sub>i</sub> − x<sub>N</sub>)² ), &nbsp;&nbsp; u<sub>i</sub> = (x<sub>i</sub> − x<sub>N</sub>) / s</div><div class="eq"><b>z</b><sub>0</sub>[t] = W<sub>in</sub> <b>u</b>[patch t] + <b>b</b><sub>in</sub> + <b>pos</b>[t]</div></div>
+<p>A patch is P neighbouring values, so there are T = N / P tokens of D numbers. Attention itself does not know the order of its tokens; the learned vector <b>pos</b>[t] tells them apart.</p>
+<svg viewBox="0 0 900 250" role="img" aria-label="A window is cut into patches, each patch becomes a token, layers of attention and feed-forward steps update the tokens, and the last token gives the prediction"><g font-family="Arial" font-size="13" text-anchor="middle" fill="#172033"><path d="M20 130 L40 118 L60 124 L80 100 L100 108 L120 92 L140 112 L160 126 L180 118 L200 140" fill="none" stroke="#2563eb" stroke-width="2"/><g stroke="#d8e0eb"><path d="M65 70V170M110 70V170M155 70V170"/></g><text x="110" y="195">window, cut into patches</text><g fill="#eaf1ff" stroke="#2563eb" stroke-width="1.5"><rect x="270" y="50" width="34" height="28" rx="5"/><rect x="270" y="90" width="34" height="28" rx="5"/><rect x="270" y="130" width="34" height="28" rx="5"/><rect x="270" y="170" width="34" height="28" rx="5"/></g><text x="287" y="225">T tokens</text><path d="M215 125H258" stroke="#536176" stroke-width="1.5"/><path d="M258 120l8 5l-8 5z" fill="#536176"/><rect x="350" y="50" width="130" height="148" rx="9" fill="#f5f0ff" stroke="#7c3aed" stroke-width="1.5"/><text x="415" y="118">attention</text><text x="415" y="138" fill="#536176">between tokens</text><rect x="510" y="50" width="130" height="148" rx="9" fill="#ecfdf8" stroke="#0f766e" stroke-width="1.5"/><text x="575" y="118">feed-forward</text><text x="575" y="138" fill="#536176">within a token</text><path d="M304 125H350M480 125H510M640 184H700" stroke="#536176" stroke-width="1.5"/><path d="M700 179l8 5l-8 5z" fill="#536176"/><text x="495" y="225">repeated in L layers</text><rect x="712" y="166" width="160" height="36" rx="7" fill="#fff4ed" stroke="#c2410c" stroke-width="1.5"/><text x="792" y="189">last token → H values</text></g></svg>
+
+<h2>2. Layer normalization</h2>
+<p>Before each step every token is rescaled to mean 0 and variance 1, then given a learned gain <b>g</b> and bias <b>b</b>:</p>
+<div class="eq">norm(<b>z</b>) = <b>g</b> ⊙ <b>n</b> + <b>b</b>, &nbsp;&nbsp; <b>n</b> = (<b>z</b> − mean(<b>z</b>)) / σ, &nbsp;&nbsp; σ = √(var(<b>z</b>) + ε)</div>
+
+<h2>3. Attention</h2>
+<p>With <b>x</b>[t] = norm(<b>z</b>[t]), each token makes a <i>query</i> (what am I looking for?), a <i>key</i> (what do I offer?) and a <i>value</i> (what do I pass on?):</p>
+<div class="eqs"><div class="eq"><b>q</b>[t] = W<sub>q</sub><b>x</b>[t], &nbsp; <b>k</b>[t] = W<sub>k</sub><b>x</b>[t], &nbsp; <b>v</b>[t] = W<sub>v</sub><b>x</b>[t]</div><div class="eq">a[t, j] = softmax<sub>j</sub>( <b>q</b>[t] · <b>k</b>[j] / √(D/h) )</div><div class="eq"><b>c</b>[t] = Σ<sub>j</sub> a[t, j] <b>v</b>[j], &nbsp;&nbsp; <b>z</b>′[t] = <b>z</b>[t] + W<sub>o</sub><b>c</b>[t]</div></div>
+<p>The weights a[t, ·] are positive and sum to 1. The division by √(D/h) keeps the scores small; otherwise the softmax would settle on one token and stop learning. The numbers of a token are shared out over h <i>heads</i>, each computing its own a with its own part of <b>q</b>, <b>k</b> and <b>v</b>, so one can follow the latest move while another looks at the start of the window.</p>
+<div class="note"><b>No causal mask.</b> A language model hides later tokens because it predicts each of them. Here every token is in the past of the values to predict, so each may see all others.</div>
+
+<h2>4. Feed-forward step</h2>
+<p>A small MLP with F = 2D hidden units works on each token separately:</p>
+<div class="eq"><b>h</b>[t] = relu(W<sub>1</sub> norm(<b>z</b>′[t]) + <b>b</b><sub>1</sub>), &nbsp;&nbsp; <b>z</b><sub>l+1</sub>[t] = <b>z</b>′[t] + W<sub>2</sub><b>h</b>[t] + <b>b</b><sub>2</sub></div>
+<p>Both steps <i>add</i> to the token. These residual connections give the gradient a direct path to the bottom.</p>
+
+<h2>5. Prediction</h2>
+<div class="eq"><b>ŷ</b> = x<sub>N</sub> + s ( W<sub>out</sub> norm(<b>z</b><sub>L</sub>[T]) + <b>b</b><sub>out</sub> ) &nbsp;&nbsp; (H values at once)</div>
+<p>Only the newest token is read; it has already collected what it needs. W<sub>out</sub> starts at zero, so the first forecast is “repeat the last value”.</p>
+
+<h2>6. Backpropagation</h2>
+<p>Write d<b>a</b> for ∂E/∂<b>a</b>. For S samples, d<b>o</b> = 2 s (<b>ŷ</b> − <b>y</b>) / (S·H) is the gradient for the output layer; it enters at the last token.</p>
+<h3>Normalization</h3><div class="eqs"><div class="eq">d<b>g</b> = d<b>x</b> ⊙ <b>n</b>, &nbsp; d<b>b</b> = d<b>x</b>, &nbsp; <b>e</b> = d<b>x</b> ⊙ <b>g</b></div><div class="eq">d<b>z</b> = ( <b>e</b> − mean(<b>e</b>) − <b>n</b> mean(<b>e</b> ⊙ <b>n</b>) ) / σ</div></div>
+<p>Shifting or stretching a token does not change its normalized form, so those two directions drop out of the gradient.</p>
+<h3>Attention</h3><div class="eqs"><div class="eq">dW<sub>o</sub> = Σ<sub>t</sub> d<b>z</b>′[t] <b>c</b>[t]ᵀ, &nbsp; d<b>c</b>[t] = W<sub>o</sub>ᵀ d<b>z</b>′[t]</div><div class="eq">d<b>v</b>[j] = Σ<sub>t</sub> a[t, j] d<b>c</b>[t]</div><div class="eq">r[t, j] = a[t, j] ( d<b>c</b>[t]·<b>v</b>[j] − d<b>c</b>[t]·<b>c</b>[t] ) / √(D/h)</div><div class="eq">d<b>q</b>[t] = Σ<sub>j</sub> r[t, j] <b>k</b>[j], &nbsp; d<b>k</b>[j] = Σ<sub>t</sub> r[t, j] <b>q</b>[t]</div></div>
+<p>r is the gradient for the scores. A score matters only by how far its value lies from the average <b>c</b>[t] that the token collects anyway. Then dW<sub>q</sub> = Σ<sub>t</sub> d<b>q</b>[t] <b>x</b>[t]ᵀ, likewise for W<sub>k</sub> and W<sub>v</sub>, and d<b>x</b>[t] = W<sub>q</sub>ᵀd<b>q</b>[t] + W<sub>k</sub>ᵀd<b>k</b>[t] + W<sub>v</sub>ᵀd<b>v</b>[t].</p>
+<h3>Residual connections</h3><p>Each step passes d<b>z</b>′ on unchanged and adds its own part. At the bottom, d<b>pos</b>[t] = d<b>z</b><sub>0</sub>[t] and dW<sub>in</sub> = Σ<sub>t</sub> d<b>z</b><sub>0</sub>[t] <b>u</b>[patch t]ᵀ. <code>--grad-check</code> compares all of it with finite differences.</p>
+
+<h2>7. Size and cost</h2>
+<p>With the defaults N = 64, P = 4, D = 32, h = 4, L = 2, H = 10 there are T = 16 tokens and 17,898 parameters. Each layer computes h·T² = 1,024 attention weights; without patches it would be 16,384.</p>
+
+<h2>8. What it can and cannot forecast</h2>
+<table><tr><th>50 steps ahead, normalized MSE</th><th>Repeat last value</th><th>Linear autoregression</th><th>TCN</th><th>Transformer</th></tr><tr><td>data/timeseries.csv (sum of sine waves)</td><td>2.3</td><td>2e-17</td><td>0.008</td><td>0.006</td></tr><tr><td>Mackey-Glass (chaotic)</td><td>0.56</td><td>0.45</td><td>0.008</td><td>0.016</td></tr></table>
+<p>Where the past determines the future, the transformer finds the rule. Where it does not, as with market prices, no architecture can: see the <a href="../docs/market-forecast-comparison.html">comparison on market data</a>.</p>
+<div class="callout"><b>Key takeaway:</b> attention lets a network choose where in the window to look. That is flexibility, not information: the forecast can only be as good as what the window says about the future.</div>
+<p class="foot">Conventions: values normalized with the training mean and standard deviation; vectors are columns; ⊙ is element-wise multiplication; layer and head indices are left out where they are clear.</p>
+</article></main></body></html>

@@ -146,7 +146,7 @@ def check_load_options(parser, args, aliases=()):
 
 
 # Limits of the options of the block predictors (mlp_optimized,
-# tcn_optimized); the C programs use the same.
+# tcn_optimized, transformer); the C programs use the same.
 MAX_BLOCK_WINDOW = 1000
 MAX_HORIZON = 1000
 MAX_EPOCHS = 1_000_000
@@ -186,17 +186,20 @@ def int_up_to(maximum):
     return parse
 
 
-def add_block_options(parser, default_window, minimum_window=1):
+def add_block_options(parser, default_window, minimum_window=1,
+                      with_history=True):
     """
     Add the options shared by the networks that predict a block of values.
 
-    Purpose: mlp_optimized and tcn_optimized offer the same data, training
-    and model options; each adds its own size option.
+    Purpose: mlp_optimized, tcn_optimized and transformer offer the same
+    data, training and model options; each adds its own size options.
 
     Args:
         parser: argparse parser of the program.
         default_window: default of --window.
         minimum_window: smallest accepted --window.
+        with_history: False for a network the viewer cannot draw, which then
+            has no --history options.
     """
     def window_size(text):
         """
@@ -250,14 +253,17 @@ def add_block_options(parser, default_window, minimum_window=1):
              "training")
     add_model_options(parser)
     add_forecast_option(parser)
-    add_history_options(parser)
+    if with_history:
+        add_history_options(parser)
+    else:
+        parser.set_defaults(history=None, history_every=None)
 
 
 def check_block_options(parser, args):
     """
     Reject option combinations the block predictors cannot honour.
 
-    Purpose: shared checks of mlp_optimized and tcn_optimized.
+    Purpose: shared checks of mlp_optimized, tcn_optimized and transformer.
 
     Args:
         parser: argparse parser of the program.

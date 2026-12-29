@@ -11,6 +11,7 @@ When readability and cleverness or speed conflict, choose readability.
 | Path | Content |
 | --- | --- |
 | `<network>/` | One network: C source, Python source, math guide (HTML) |
+| `comparison/` | Program that scores the forecasts of all trained networks alike |
 | `common/` | Code shared by several networks, such as time-series loading |
 | `results/` | Parameters and predictions written by the programs, not committed |
 | `data/` | Data files shared by all networks |

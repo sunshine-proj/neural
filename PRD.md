@@ -46,6 +46,7 @@ In scope:
 
 Out of scope for now (candidates for later):
 
+- the transformer (`transformer/`), which needs a new drawing for attention;
 - Later history additions so far: the RNN added an optional `recurrent`
   matrix and a grid view, LSTM/GRU added `gates`, the CNN added `convolutions`
   and validation scores.

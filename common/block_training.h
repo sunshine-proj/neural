@@ -1,6 +1,6 @@
 /*
  * Training and gradient checking for the C networks that predict a block of
- * values at once (mlp_optimized, tcn_optimized).
+ * values at once (mlp_optimized, tcn_optimized, transformer).
  *
  * A network describes itself with a BlockLearner: its trainable parameters
  * in one array, their gradients in a second one, and two functions, one that
@@ -36,7 +36,7 @@ typedef struct {
     double *grads;         /* their gradients, same layout */
     BlockFunction predict;
     LearnFunction learn;
-    HistoryFunction write_history;
+    HistoryFunction write_history;   /* NULL if never recorded */
 } BlockLearner;
 
 double block_mean_error(BlockFunction predict, void *model, int window,

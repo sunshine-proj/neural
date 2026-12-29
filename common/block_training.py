@@ -1,6 +1,6 @@
 """
 Training and gradient checking for the NumPy networks that predict a block
-of values at once (mlp_optimized, tcn_optimized).
+of values at once (mlp_optimized, tcn_optimized, transformer).
 
 A model offers:
     params           dict from name to parameter array
@@ -12,7 +12,8 @@ A model offers:
                      of the blocks, and its gradient for every trainable
                      parameter
     history_fields() the network's own fields of a history snapshot:
-                     "weights" and "biases", or "convolutions"
+                     "weights" and "biases", or "convolutions"; needed only
+                     when training is recorded
 
 The C networks use block_training.c.
 """

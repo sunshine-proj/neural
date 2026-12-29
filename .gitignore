@@ -8,6 +8,7 @@
 /linear_ar_optimized/linear_ar_optimized
 /mlp_optimized/mlp_optimized
 /tcn_optimized/tcn_optimized
+/transformer/transformer
 /convolutional_nn/cnn_classifier
 
 # Python caches
