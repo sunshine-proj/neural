@@ -542,10 +542,37 @@ void timeseries_print_forecast_errors(BlockFunction predict_block,
 }
 
 /*
+ * Fill in the changes and targets of a change set.
+ *
+ * Purpose: shared by change_set_load and change_set_load_new.
+ *
+ * Parameters:
+ *   set    - with window, ahead, scale and labelled set; receives the arrays
+ *   values - the series
+ *   count  - its length
+ */
+static void change_set_fill(ChangeSet *set, const double *values, int count)
+{
+    set->changes = resize_doubles(NULL, count - 1);
+    for (int i = 0; i < count - 1; i++)
+        set->changes[i] = (values[i + 1] - values[i]) / set->scale;
+
+    set->targets = NULL;
+    if (set->labelled > 0)
+        set->targets = resize_doubles(NULL, set->labelled);
+    for (int s = 0; s < set->labelled; s++) {
+        const double *last = values + s + set->window;
+
+        set->targets[s] = (last[set->ahead] - last[0]) / set->scale;
+    }
+}
+
+/*
  * Load a series and turn it into classification samples.
  *
  * Purpose: feedforward networks have no memory, so they are shown a sliding
- * window of recent changes and asked about the next one. Changes are divided
+ * window of recent changes and asked how the series goes on: by the change
+ * over the next step, or over several steps. Changes are divided
  * by their training RMS but not shifted, so their sign keeps its meaning.
  * Exits if the file cannot provide both training and test samples.
  *
@@ -553,41 +580,41 @@ void timeseries_print_forecast_errors(BlockFunction predict_block,
  *   set         - receives the samples; release with change_set_free
  *   path        - CSV file to read
  *   window      - number of past changes in one input, at least 1
+ *   ahead       - number of steps the target change spans, at least 1
  *   train_ratio - fraction of the series used for training
  */
-void change_set_load(ChangeSet *set, const char *path, int window,
+void change_set_load(ChangeSet *set, const char *path, int window, int ahead,
                      double train_ratio)
 {
     int count;
     double *values = timeseries_load(path, &count);
     int split = timeseries_split(count, train_ratio);
 
-    /* A sample's target is the change that ends at index s + window + 1. */
+    /* A sample's target change ends at index s + window + ahead. */
     set->window = window;
-    set->sample_count = count - window - 1;
-    set->train_count = split - window - 1;
+    set->ahead = ahead;
+    set->sample_count = count - window - ahead;
+    set->train_count = split - window - ahead;
+    set->labelled = set->sample_count;
 
     if (set->train_count < 1 || set->sample_count <= set->train_count) {
         fprintf(stderr,
-                "%s: %d values is too few for window %d and train ratio %g\n",
-                path, count, window, train_ratio);
+                "%s: %d values is too few for window %d, %d steps ahead and "
+                "train ratio %g\n", path, count, window, ahead, train_ratio);
         exit(EXIT_FAILURE);
     }
 
-    set->changes = resize_doubles(NULL, count - 1);
-    for (int i = 0; i < count - 1; i++)
-        set->changes[i] = values[i + 1] - values[i];
-
     double squares = 0.0;
-    for (int i = 0; i < split - 1; i++)
-        squares += set->changes[i] * set->changes[i];
+    for (int i = 0; i < split - 1; i++) {
+        double change = values[i + 1] - values[i];
+
+        squares += change * change;
+    }
     set->scale = sqrt(squares / (split - 1));
     if (set->scale == 0.0)
         set->scale = 1.0;
 
-    for (int i = 0; i < count - 1; i++)
-        set->changes[i] /= set->scale;
-
+    change_set_fill(set, values, count);
     free(values);
 }
 
@@ -596,17 +623,17 @@ void change_set_load(ChangeSet *set, const char *path, int window,
  *
  * Purpose: prepare the file of the --predict option exactly like the training
  * data, using the scale learned then. Every window is a sample, including the
- * last one, whose next change is not known yet: samples 0 to
- * sample_count - 2 have a target in changes[s + window].
+ * last ones, whose targets are not known yet.
  *
  * Parameters:
  *   set    - receives the samples; release with change_set_free
  *   path   - CSV file to read
  *   window - number of past changes in one input, at least 1
+ *   ahead  - number of steps the target change spans, at least 1
  *   scale  - divisor of the changes, taken from the trained model
  */
 void change_set_load_new(ChangeSet *set, const char *path, int window,
-                         double scale)
+                         int ahead, double scale)
 {
     int count;
     double *values = timeseries_load(path, &count);
@@ -617,14 +644,13 @@ void change_set_load_new(ChangeSet *set, const char *path, int window,
         exit(EXIT_FAILURE);
     }
     set->window = window;
+    set->ahead = ahead;
     set->scale = scale;
     set->sample_count = count - window;
     set->train_count = 0;
+    set->labelled = set->sample_count > ahead ? set->sample_count - ahead : 0;
 
-    set->changes = resize_doubles(NULL, count - 1);
-    for (int i = 0; i < count - 1; i++)
-        set->changes[i] = (values[i + 1] - values[i]) / scale;
-
+    change_set_fill(set, values, count);
     free(values);
 }
 
@@ -640,4 +666,6 @@ void change_set_free(ChangeSet *set)
 {
     free(set->changes);
     set->changes = NULL;
+    free(set->targets);
+    set->targets = NULL;
 }

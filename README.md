@@ -17,6 +17,13 @@ Each network's folder also holds an HTML guide to its mathematics.
 | `transformer/` | Transformer over patches of the window | predict `data/timeseries.csv` | predict the next 10 values |
 | `convolutional_nn/` | CNN | classify images in 3 classes | no |
 
+## Dashboard
+
+[`dashboard/`](dashboard/README.md) is a web page that trains these networks,
+shows their progress, and keeps every run in a database to compare them and
+to find the best model for a data set. It is optional; every program also
+works on its own.
+
 ## Requirements
 
 **C:** a C99 compiler such as GCC. No libraries beyond the standard math
@@ -101,13 +108,14 @@ Options (C and Python):
 | `--logic FILE` | truth table to learn instead of XOR | none |
 | `--data FILE` | time series to classify | none |
 | `--window N` | past changes per input, 1 to 64 | 10 |
+| `--ahead K` | classify the value K steps ahead instead of the next one, 1 to 1000 | 1 |
 | `--epochs N` | training passes | 30 |
 | `--train-ratio X` | fraction used for training | 0.9 |
 | `--history FILE` | record training for the [viewer](#watching-a-network-learn) | none |
 | `--history-every N` | epochs between snapshots; needs `--history` | 100 (XOR), 1 |
 
-`--window`, `--epochs` and `--train-ratio` require `--data`. `--logic` and
-`--data` cannot be combined.
+`--window`, `--ahead`, `--epochs` and `--train-ratio` require `--data`.
+`--logic` and `--data` cannot be combined.
 
 With ReLU, XOR often fails to train because some initial weights get stuck. Use
 `--activation tanh`, or try another `--seed`.
@@ -126,7 +134,9 @@ cannot tell the two kinds of file apart, so give the right one:
   file. FILE needs more values than the window. The columns are
   `index,real_class,predicted_class,probability`; the program prints the
   accuracy on the windows whose next change is known and the forecast, for
-  example `Next value after the data: rise`.
+  example `Next value after the data: rise`. A model trained with `--ahead K`
+  compares the value K steps after each window with the window's last one, and
+  `index` is the position of that later value.
 
 ### Deep network
 
@@ -144,8 +154,9 @@ python dnn.py --data ../data/timeseries.csv
 python dnn.py --data ../data/timeseries.csv --forecast 10
 ```
 
-Options (C and Python): `--seed`, `--logic`, `--data`, `--window`, `--epochs`
-and `--train-ratio`, as for the multilayer perceptron. With `--logic` the
+Options (C and Python): `--seed`, `--logic`, `--data`, `--window`, `--ahead`,
+`--epochs` and `--train-ratio`, as for the multilayer perceptron; `--ahead`
+cannot be combined with `--forecast`. With `--logic` the
 network has one output instead of two. `--history` and `--history-every` work
 as for the multilayer perceptron (100 snapshots for logic, every epoch with
 `--data`).
@@ -471,8 +482,7 @@ in Python.
 `comparison/compare_forecasts.py` loads the parameter files of any trained
 forecasting networks and scores them alike: same test positions, same units,
 1 to 50 steps ahead, next to repeating the last value. It needs NumPy and
-PyTorch, and LSTM or GRU files written by `lstm_gru.py`; its header comment
-explains the measures and options.
+PyTorch; its header comment explains the measures and options.
 
 ```sh
 cd comparison
@@ -559,6 +569,9 @@ cd multilayer
 ./mlp --load ../results/mlp_c_or_params.txt \
     --predict ../data/or_test.csv                            # use again
 ```
+
+The environment variable `NEURAL_RESULTS_DIR` names another folder to write to
+instead of `results/`; it must exist.
 
 A run is named after the network, the language and the training data, such as
 `mlp_c_or`. Running it again overwrites its files.

@@ -95,6 +95,21 @@ void results_loaded_run_name(char *run, const char *params_path)
 }
 
 /*
+ * Find the folder results are written to.
+ *
+ * Purpose: a program that starts many runs, such as the dashboard, can give
+ * each its own folder, so runs with equal names do not overwrite each other.
+ *
+ * Returns: the folder in NEURAL_RESULTS_DIR, or RESULTS_DIR if it is not set.
+ */
+const char *results_dir(void)
+{
+    const char *folder = getenv(RESULTS_DIR_VARIABLE);
+
+    return folder && *folder ? folder : RESULTS_DIR;
+}
+
+/*
  * Build the path of a run's parameter file.
  *
  * Purpose: one naming rule for all networks.
@@ -106,7 +121,7 @@ void results_loaded_run_name(char *run, const char *params_path)
 void results_params_path(char *path, const char *run)
 {
     check_length(snprintf(path, RESULTS_PATH_SIZE, "%s/%s_params.txt",
-                          RESULTS_DIR, run));
+                          results_dir(), run));
 }
 
 /*
@@ -129,7 +144,7 @@ static void data_results_path(char *path, const char *run, const char *data,
     if (data)
         file_stem(data, stem);
     check_length(snprintf(path, RESULTS_PATH_SIZE, "%s/%s%s%s_%s.csv",
-                          RESULTS_DIR, run, data ? "_on_" : "", stem, kind));
+                          results_dir(), run, data ? "_on_" : "", stem, kind));
 }
 
 /*
@@ -419,6 +434,33 @@ double params_read_number(ParamsReader *reader, const char *name,
     if (!(value >= min && value <= max))
         params_fail(reader, "value out of range for", name);
     return value;
+}
+
+/*
+ * Read a number at the end of a file that older files do not have.
+ *
+ * Purpose: keep files readable that were saved before a setting existed.
+ *
+ * Parameters:
+ *   reader  - file being read, after all other entries
+ *   name    - expected entry name
+ *   min     - smallest accepted value
+ *   max     - largest accepted value
+ *   missing - value to use if the file ends here
+ *
+ * Returns: the number.
+ */
+double params_read_last_number(ParamsReader *reader, const char *name,
+                               double min, double max, double missing)
+{
+    int next = fgetc(reader->file);
+
+    while (next == ' ' || next == '\r' || next == '\n')
+        next = fgetc(reader->file);
+    if (next == EOF)
+        return missing;
+    ungetc(next, reader->file);
+    return params_read_number(reader, name, min, max);
 }
 
 /*

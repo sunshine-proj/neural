@@ -24,6 +24,8 @@
 void history_open(History *history, const char *path, int every)
 {
     history->file = results_create(path);
+    /* Write line by line, so the dashboard can follow the training. */
+    setvbuf(history->file, NULL, _IOLBF, BUFSIZ);
     history->path = path;
     history->every = every;
 }

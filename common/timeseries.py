@@ -429,18 +429,20 @@ def print_forecast_errors(predict_block, series, window, split):
               f"{repeat_last_error(series, split, count, horizon):.3e}")
 
 
-def load_change_windows(path, window, train_ratio):
+def load_change_windows(path, window, train_ratio, ahead=1):
     """
     Load a series and turn it into classification samples.
 
     Purpose: feedforward networks have no memory, so they are shown a sliding
-    window of recent changes and asked about the next one. Changes are divided
-    by their training RMS but not shifted, so their sign keeps its meaning.
+    window of recent changes and asked how the series goes on: by the change
+    over the next step, or over several steps. Changes are divided by their
+    training RMS but not shifted, so their sign keeps its meaning.
 
     Args:
         path: CSV file to read.
         window: number of past changes in one input.
         train_ratio: fraction of the series used for training.
+        ahead: number of steps the target change spans.
 
     Returns:
         (inputs, next_changes, train_count, scale): inputs has shape
@@ -451,14 +453,14 @@ def load_change_windows(path, window, train_ratio):
     values = load_series(path)
     split = split_index(len(values), train_ratio)
 
-    # A sample's target is the change that ends at index s + window + 1.
-    sample_count = len(values) - window - 1
-    train_count = split - window - 1
+    # A sample's target change ends at index s + window + ahead.
+    sample_count = len(values) - window - ahead
+    train_count = split - window - ahead
 
     if window < 1 or train_count < 1 or sample_count <= train_count:
         raise SystemExit(
-            f"{path}: {len(values)} values is too few for window {window} "
-            f"and train ratio {train_ratio}"
+            f"{path}: {len(values)} values is too few for window "
+            f"{window}, {ahead} steps ahead and train ratio {train_ratio}"
         )
 
     changes = np.diff(values)
@@ -466,10 +468,31 @@ def load_change_windows(path, window, train_ratio):
     changes /= scale
 
     inputs = np.stack([changes[s:s + window] for s in range(sample_count)])
-    return inputs, changes[window:], train_count, scale
+    next_changes = target_changes(values, window, ahead, scale)
+    return inputs, next_changes, train_count, scale
 
 
-def load_new_change_windows(path, window, scale):
+def target_changes(values, window, ahead, scale):
+    """
+    Work out the change that follows every window.
+
+    Purpose: the targets of the classifiers.
+
+    Args:
+        values: the series.
+        window: number of past changes in one input.
+        ahead: number of steps the change spans.
+        scale: divisor of the changes.
+
+    Returns:
+        Array with one change per window that has a known one.
+    """
+    last = values[window:]
+    known = max(len(last) - ahead, 0)
+    return (last[len(last) - known:] - last[:known]) / scale
+
+
+def load_new_change_windows(path, window, scale, ahead=1):
     """
     Load new data for a trained classifier.
 
@@ -480,11 +503,12 @@ def load_new_change_windows(path, window, scale):
         path: CSV file to read.
         window: number of past changes in one input.
         scale: divisor of the changes, taken from the trained model.
+        ahead: number of steps the target change spans.
 
     Returns:
         (inputs, next_changes): inputs has one row per window, including the
-        last one, whose next change is not known yet, so next_changes is one
-        element shorter.
+        last ones, whose target change is not known yet, so next_changes is
+        shorter by `ahead` elements.
     """
     values = load_series(path)
     if len(values) <= window:
@@ -496,4 +520,4 @@ def load_new_change_windows(path, window, scale):
     inputs = np.stack(
         [changes[s:s + window] for s in range(len(values) - window)]
     )
-    return inputs, changes[window:]
+    return inputs, target_changes(values, window, ahead, scale)

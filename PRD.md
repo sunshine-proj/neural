@@ -54,8 +54,10 @@ Out of scope for now (candidates for later):
   convolution layers for a chosen image.
 - Showing neuron activations for a chosen input.
 - Decision-boundary plots, test-set metrics, exporting video or GIF.
-- Live viewing while a program is still training.
-- A hosted website, accounts, or any server code.
+- Live viewing while a program is still training, and any server code: the
+  viewer stays a plain page. Both are part of the separate
+  [dashboard](dashboard/README.md).
+- A hosted website or accounts.
 
 ## Requirements
 

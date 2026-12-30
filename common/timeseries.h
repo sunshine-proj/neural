@@ -17,6 +17,9 @@
 /* Largest number of values the --forecast option may ask for. */
 #define TIMESERIES_MAX_FORECAST 100000
 
+/* Largest number of steps ahead a classifier may be asked about. */
+#define TIMESERIES_MAX_AHEAD 1000
+
 /* Predicts the normalized value that follows `window` normalized values,
  * where the window length is fixed by the model. */
 typedef double (*NextValueFunction)(void *model, const double *window);
@@ -36,10 +39,14 @@ typedef struct {
 /* Step-to-step changes of a series, prepared for sliding-window classifiers. */
 typedef struct {
     double *changes;   /* value[i + 1] - value[i], divided by `scale` */
+    double *targets;   /* change over the `ahead` steps after the window of
+                        * sample s, divided by `scale` */
     double scale;      /* root mean square of the training changes */
     int window;        /* number of changes in one input */
+    int ahead;         /* steps from the window's end to the target */
     int sample_count;  /* sample s: input changes[s .. s + window - 1] */
     int train_count;   /* the first train_count samples are for training */
+    int labelled;      /* samples below this number have a known target */
 } ChangeSet;
 
 double *timeseries_load(const char *path, int *count);
@@ -47,10 +54,10 @@ int timeseries_split(int count, double train_ratio);
 Scaler scaler_fit(const double *values, int count);
 void scaler_apply(const Scaler *scaler, double *values, int count);
 double scaler_restore(const Scaler *scaler, double value);
-void change_set_load(ChangeSet *set, const char *path, int window,
+void change_set_load(ChangeSet *set, const char *path, int window, int ahead,
                      double train_ratio);
 void change_set_load_new(ChangeSet *set, const char *path, int window,
-                         double scale);
+                         int ahead, double scale);
 double *timeseries_load_new(const char *path, int window,
                             const Scaler *scaler, int *count);
 void timeseries_save_predictions(const char *path, const double *series,

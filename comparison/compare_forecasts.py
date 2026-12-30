@@ -206,6 +206,107 @@ def load_gated(path):
     return window, predict, mean, std
 
 
+def sigmoid(z):
+    """
+    Logistic sigmoid.
+
+    Purpose: the gates of load_gated_c.
+
+    Args:
+        z: array of weighted sums.
+
+    Returns:
+        Array of values between 0 and 1.
+    """
+    return 1.0 / (1.0 + np.exp(-np.clip(z, -500.0, 500.0)))
+
+
+def load_gated_c(path):
+    """
+    Load an LSTM or GRU trained by lstm_gru.c.
+
+    Purpose: part of load_forecaster. The C program arranges its weights
+    differently from PyTorch; its header comment has the formulas used here.
+
+    Args:
+        path: parameter file.
+
+    Returns:
+        (window, predict, mean, std).
+    """
+    params = Params(path)
+    is_lstm = params.text("network", ["lstm_c", "gru_c"]) == "lstm_c"
+    hidden = int(params.number("hidden_size", 1))
+    window = int(params.number("sequence_length", 1))
+    gates = 4 if is_lstm else 3
+    # Column 0 belongs to the input, the others to the previous state.
+    W = params.array("gate_weights", (gates, hidden, 1 + hidden))
+    b = params.array("gate_biases", (gates, hidden))
+    W_out = params.array("output_weights", (1, hidden))
+    b_out = params.number("output_bias")
+
+    def lstm_step(x, h, c):
+        """
+        Run one LSTM step on many windows.
+
+        Purpose: part of predict.
+
+        Args:
+            x: inputs, shape (count, 1).
+            h: hidden states, shape (count, hidden).
+            c: cell states, same shape.
+
+        Returns:
+            The new (h, c).
+        """
+        v = np.hstack([x, h])
+        forget, update, candidate, output = (
+            v @ W[gate].T + b[gate] for gate in range(gates))
+        c = sigmoid(forget) * c + sigmoid(update) * np.tanh(candidate)
+        return sigmoid(output) * np.tanh(c), c
+
+    def gru_step(x, h, c):
+        """
+        Run one GRU step on many windows.
+
+        Purpose: part of predict, with the interface of lstm_step.
+
+        Args:
+            x: inputs, shape (count, 1).
+            h: hidden states, shape (count, hidden).
+            c: not used by a GRU.
+
+        Returns:
+            The new (h, c).
+        """
+        v = np.hstack([x, h])
+        reset, update = (sigmoid(v @ W[gate].T + b[gate]) for gate in (0, 1))
+        candidate = np.tanh(x @ W[2][:, :1].T
+                            + reset * (h @ W[2][:, 1:].T) + b[2])
+        return (1.0 - update) * candidate + update * h, c
+
+    step = lstm_step if is_lstm else gru_step
+
+    def predict(windows):
+        """
+        Predict the value after each window.
+
+        Purpose: the same result as network_forward in lstm_gru.c.
+
+        Args:
+            windows: shape (count, window), normalized values.
+
+        Returns:
+            The next values, shape (count, 1).
+        """
+        h = c = np.zeros((len(windows), hidden))
+        for t in range(window):
+            h, c = step(windows[:, t:t + 1], h, c)
+        return h @ W_out.T + b_out
+
+    return window, predict, params.number("mean"), params.number("std", 0)
+
+
 def load_linear(path):
     """
     Load a linear autoregression.
@@ -256,6 +357,8 @@ def load_forecaster(path):
         return load_deep_network(path)
     if network in ("lstm_torch", "gru_torch"):
         return load_gated(path)
+    if network in ("lstm_c", "gru_c"):
+        return load_gated_c(path)
     if network == "linear_ar_optimized":
         return load_linear(path)
     raise SystemExit(f"{path}: cannot forecast with network '{network}'")

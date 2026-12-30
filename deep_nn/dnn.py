@@ -9,7 +9,8 @@ With --logic it learns the truth table in a file (M = 1, see common/logic.py).
 With --data (M = 2) it classifies a time series: from the last N changes of
 the series (N = --window) it predicts whether the next value will rise
 (output 1), fall (output 2) or stay about the same (neither). "About the same"
-is a change no larger than the smallest third of the training changes. See
+is a change no larger than the smallest third of the training changes. With
+--ahead K it does so for the value K steps ahead instead of the next one. See
 common/timeseries.py for the file format.
 
 With --data and --forecast K the network predicts values instead of classes:
@@ -28,6 +29,7 @@ Run:
     python dnn.py --seed 7
     python dnn.py --logic ../data/or.csv
     python dnn.py --data ../data/timeseries.csv --window 10 --epochs 30
+    python dnn.py --data ../data/timeseries.csv --ahead 10
     python dnn.py --data ../data/timeseries.csv --forecast 50
     python dnn.py --history ../results/dnn_history.jsonl
     python dnn.py --load ../results/dnn_py_timeseries_params.txt \\
@@ -44,6 +46,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    MAX_AHEAD,
+    add_ahead_option,
     add_forecast_option,
     add_history_options,
     add_model_options,
@@ -655,7 +659,7 @@ def run_series(args):
     """
 
     inputs, next_changes, train_count, scale = load_change_windows(
-        args.data, args.window, args.train_ratio
+        args.data, args.window, args.train_ratio, args.ahead
     )
     sizes = np.sort(np.abs(next_changes[:train_count]))
     threshold = sizes[train_count // 3]
@@ -686,12 +690,12 @@ def run_series(args):
         f"(always '{CLASS_NAMES[common]}': {np.mean(actual == common):.2%})"
     )
 
-    settings = {"scale": scale, "threshold": threshold}
+    settings = {"scale": scale, "threshold": threshold, "ahead": args.ahead}
     run = results.run_name("dnn", args.data)
     print()
     save_params(network, run, CLASSES, settings)
     save_series_predictions(
-        network, inputs, next_changes, threshold, train_count,
+        network, inputs, next_changes, threshold, args.ahead, train_count,
         results.predictions_path(run)
     )
     return network, run, CLASSES, settings
@@ -825,9 +829,9 @@ def save_params(network, run, task, settings):
         network: trained network
         run: name of the run
         task: LOGIC, CLASSES or VALUES
-        settings: numbers needed to prepare new data: scale (of the changes)
-            and threshold (of a flat change) for CLASSES, only scale for
-            VALUES, empty for LOGIC
+        settings: numbers needed to prepare new data: scale (of the changes),
+            threshold (of a flat change) and ahead (steps ahead of the value
+            to classify) for CLASSES, only scale for VALUES, empty for LOGIC
     """
 
     entries = {
@@ -843,6 +847,9 @@ def save_params(network, run, task, settings):
     ):
         entries[f"weights{i}"] = W
         entries[f"biases{i}"] = B
+    if task == CLASSES:
+        # Last, because the C version reads older files without it.
+        entries["ahead"] = entries.pop("ahead")
     results.save_params(run, entries)
 
 
@@ -871,6 +878,9 @@ def load_params(path):
         settings["scale"] = params.number("scale", 1e-300)
     if task == CLASSES:
         settings["threshold"] = params.number("threshold", 0)
+        settings["ahead"] = int(
+            params.number("ahead", 1, MAX_AHEAD, missing=1)
+        )
 
     network = DeepNeuralNetwork([inputs, *HIDDEN_SIZES, outputs],
                                 linear_output=task == VALUES)
@@ -909,8 +919,8 @@ def classify_logic(network, X, targets, run, data=None):
         print_accuracy(classes, targets)
 
 
-def save_series_predictions(network, inputs, next_changes, threshold, first,
-                            path):
+def save_series_predictions(network, inputs, next_changes, threshold, ahead,
+                            first, path):
     """
     Classify time-series windows and save the results.
 
@@ -922,6 +932,7 @@ def save_series_predictions(network, inputs, next_changes, threshold, first,
         inputs: windows of the data file, shape (samples, window)
         next_changes: known next changes; may be shorter than inputs
         threshold: largest change that counts as flat
+        ahead: steps from the end of a window to the value classified
         first: first sample to classify
         path: CSV file to write
     """
@@ -937,7 +948,7 @@ def save_series_predictions(network, inputs, next_changes, threshold, first,
     rows = []
     for i, (p_rise, p_fall) in enumerate(probabilities.T):
         rows.append([
-            first + i + window + 1,
+            first + i + window + ahead,
             CLASS_NAMES[actual[i]] if i < len(actual) else "",
             CLASS_NAMES[predicted[i]],
             f"{p_rise:.6f}",
@@ -948,12 +959,13 @@ def save_series_predictions(network, inputs, next_changes, threshold, first,
         rows
     )
 
-    # A last sample without a label is the forecast beyond the data.
+    # The last samples have no label; the very last looks furthest ahead.
     if len(actual) < len(predicted):
         if len(actual):
             print(f"Accuracy on {len(actual)} samples: "
                   f"{np.mean(predicted[:len(actual)] == actual):.2%}")
-        print(f"Next value after the data: {CLASS_NAMES[predicted[-1]]}")
+        where = "Next value" if ahead == 1 else f"Value {ahead} steps"
+        print(f"{where} after the data: {CLASS_NAMES[predicted[-1]]}")
 
 
 def run_prediction(network, task, settings, data, run, forecast_steps=None):
@@ -982,10 +994,11 @@ def run_prediction(network, task, settings, data, run, forecast_steps=None):
 
     if task == CLASSES:
         inputs, next_changes = load_new_change_windows(
-            data, window, settings["scale"]
+            data, window, settings["scale"], settings["ahead"]
         )
         save_series_predictions(
-            network, inputs, next_changes, settings["threshold"], 0, path
+            network, inputs, next_changes, settings["threshold"],
+            settings["ahead"], 0, path
         )
         return
 
@@ -1019,6 +1032,7 @@ def parse_arguments():
     source.add_argument("--data", type=Path, help="CSV time series")
     source.add_argument("--logic", type=Path, help="truth table to learn")
     parser.add_argument("--window", type=positive_int)
+    add_ahead_option(parser)
     parser.add_argument("--epochs", type=positive_int)
     parser.add_argument("--train-ratio", type=float)
     add_history_options(parser)
@@ -1028,13 +1042,17 @@ def parse_arguments():
     check_load_options(parser, args)
     check_history_options(parser, args)
 
-    series_options = (args.window, args.epochs, args.train_ratio)
+    series_options = (args.window, args.ahead, args.epochs, args.train_ratio)
     if not args.data and any(value is not None for value in series_options):
-        parser.error("--window, --epochs and --train-ratio need --data")
+        parser.error("--window, --ahead, --epochs and --train-ratio need "
+                     "--data")
+    if args.forecast and args.ahead:
+        parser.error("use either --ahead or --forecast, not both")
     if args.forecast and not (args.data or args.load):
         parser.error("--forecast needs --data or --load")
 
     args.window = args.window or DEFAULT_WINDOW
+    args.ahead = args.ahead or 1
     args.epochs = args.epochs or DEFAULT_SERIES_EPOCHS
     if args.train_ratio is None:
         args.train_ratio = DEFAULT_TRAIN_RATIO

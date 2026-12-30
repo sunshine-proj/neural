@@ -1248,7 +1248,7 @@ int main(int argc, char **argv)
     } else {
         results_run_name(run, "cnn", data_dir);
         if (snprintf(default_output, sizeof(default_output),
-                     "%s/%s_params.bin", RESULTS_DIR, run)
+                     "%s/%s_params.bin", results_dir(), run)
             >= (int)sizeof(default_output))
             die("path too long", data_dir);
         load_path = output ? output : default_output;

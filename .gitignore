@@ -20,3 +20,9 @@ cnn_model.pth
 
 # Python virtual environment
 /.venv/
+
+# Dashboard: database and run files, compiled networks, built page
+/dashboard/runs/
+/dashboard/build/
+/dashboard/web/dist/
+/dashboard/web/node_modules/

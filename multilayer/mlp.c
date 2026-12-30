@@ -10,8 +10,9 @@
  * ../common/logic.h), with N = 2 and full-batch training.
  *
  * With --data it classifies a time series: from the last N changes of the
- * series (N = --window) it predicts whether the next value will rise. See
- * ../common/timeseries.h for the file format.
+ * series (N = --window) it predicts whether the next value will rise, or with
+ * --ahead K whether the value K steps ahead will be higher than the last one.
+ * See ../common/timeseries.h for the file format.
  *
  * With --history FILE, training is also recorded for the viewer in ../viewer
  * (see ../common/history.h). --history-every N sets the interval in epochs.
@@ -32,6 +33,7 @@
  *     ./mlp --seed 7                   (different initial weights)
  *     ./mlp --logic ../data/or.csv
  *     ./mlp --data ../data/timeseries.csv --window 10 --epochs 30
+ *     ./mlp --data ../data/timeseries.csv --ahead 10
  *     ./mlp --activation tanh --history ../results/mlp_history.jsonl
  *     ./mlp --load ../results/mlp_c_timeseries_params.txt \
  *         --predict ../data/timeseries.csv
@@ -73,6 +75,7 @@ static const char *const activation_names[] = {"relu", "sigmoid", "tanh"};
 typedef struct {
     int series;      /* 1: time-series classifier, 0: logic gate */
     double scale;    /* time series: divisor of the changes */
+    int ahead;       /* time series: steps ahead of the value to classify */
 } Task;
 
 typedef struct {
@@ -514,7 +517,7 @@ static void shuffle(int *values, int count)
  * Parameters:
  *   net     - trained network
  *   set     - samples from the data file
- *   targets - 1 if the next value rises, else 0, per sample
+ *   targets - 1 if the series rises, else 0, per sample
  */
 static void report_accuracy(const MLP *net, const ChangeSet *set,
                             const double *targets)
@@ -562,7 +565,7 @@ static void run_series(MLP *net, const ChangeSet *set, int epochs,
         exit(EXIT_FAILURE);
     }
     for (int s = 0; s < set->sample_count; s++)
-        targets[s] = set->changes[s + set->window] > 0.0;
+        targets[s] = set->targets[s] > 0.0;
     for (int s = 0; s < set->train_count; s++)
         order[s] = s;
 
@@ -656,6 +659,11 @@ static void save_params(const MLP *net, const Task *task, const char *run)
         params_write_matrix(file, name, net->biases[l],
                             1, net->sizes[l + 1], 0);
     }
+    if (task->series) {
+        double ahead = task->ahead;
+
+        params_write_matrix(file, "ahead", &ahead, 1, 1, 0);
+    }
     results_close(file, path);
 }
 
@@ -691,6 +699,7 @@ static void load_params(MLP *net, Task *task, const char *path)
     if (!task->series && strcmp(word, "logic") != 0)
         params_fail(&reader, "unknown task", word);
     task->scale = 1.0;
+    task->ahead = 1;
     if (task->series) {
         window = (int)params_read_number(&reader, "window", 1, MAX_WINDOW);
         task->scale = params_read_number(&reader, "scale", 1e-300, 1e300);
@@ -707,6 +716,9 @@ static void load_params(MLP *net, Task *task, const char *path)
         params_read_matrix(&reader, name, net->biases[l],
                            1, net->sizes[l + 1], 0);
     }
+    if (task->series)
+        task->ahead = (int)params_read_last_number(
+            &reader, "ahead", 1, TIMESERIES_MAX_AHEAD, 1);
     params_close(&reader);
 }
 
@@ -755,15 +767,13 @@ static void save_logic_predictions(const MLP *net,
  * column is the position in the data file of the predicted value.
  *
  * Parameters:
- *   net      - trained network
- *   set      - windows of the data file
- *   first    - first sample to classify
- *   labelled - samples below this number have a known next change
- *   path     - CSV file to write
+ *   net   - trained network
+ *   set   - windows of the data file
+ *   first - first sample to classify
+ *   path  - CSV file to write
  */
 static void save_series_predictions(const MLP *net, const ChangeSet *set,
-                                    int first, int labelled,
-                                    const char *path)
+                                    int first, const char *path)
 {
     static const char *const names[] = {"no rise", "rise"};
     FILE *file = results_create(path);
@@ -775,9 +785,9 @@ static void save_series_predictions(const MLP *net, const ChangeSet *set,
         double probability = forward(net, set->changes + s, &pass);
         int predicted = probability >= 0.5;
 
-        fprintf(file, "%d,", s + set->window + 1);
-        if (s < labelled) {
-            int actual = set->changes[s + set->window] > 0.0;
+        fprintf(file, "%d,", s + set->window + set->ahead);
+        if (s < set->labelled) {
+            int actual = set->targets[s] > 0.0;
 
             fprintf(file, "%s", names[actual]);
             correct += predicted == actual;
@@ -786,13 +796,18 @@ static void save_series_predictions(const MLP *net, const ChangeSet *set,
     }
     results_close(file, path);
 
-    /* A last sample without a label is the forecast beyond the data. */
-    if (labelled < set->sample_count) {
-        if (labelled > first)
-            printf("Accuracy on %d samples: %.2f %%\n", labelled - first,
-                   100.0 * correct / (labelled - first));
-        printf("Next value after the data: %s\n",
-               names[forward(net, set->changes + labelled, &pass) >= 0.5]);
+    /* The last samples have no label; the very last looks furthest ahead. */
+    if (set->labelled < set->sample_count) {
+        if (set->labelled > first)
+            printf("Accuracy on %d samples: %.2f %%\n",
+                   set->labelled - first,
+                   100.0 * correct / (set->labelled - first));
+        if (set->ahead == 1)
+            printf("Next value after the data: ");
+        else
+            printf("Value %d steps after the data: ", set->ahead);
+        const double *last = set->changes + set->sample_count - 1;
+        printf("%s\n", names[forward(net, last, &pass) >= 0.5]);
     }
 }
 
@@ -808,6 +823,7 @@ static void save_series_predictions(const MLP *net, const ChangeSet *set,
  *   logic_path  - truth table file, or NULL for the built-in XOR gate
  *   data_path   - time series, or NULL to learn a truth table
  *   window      - time series: changes per input
+ *   ahead       - time series: steps ahead of the value to classify
  *   epochs      - time series: passes over the data
  *   train_ratio - time series: fraction used for training
  *   history_path  - file to record training in, or NULL for none
@@ -816,7 +832,8 @@ static void save_series_predictions(const MLP *net, const ChangeSet *set,
  */
 static void run_training(MLP *net, Task *task, Activation activation,
                          const char *logic_path, const char *data_path,
-                         int window, int epochs, double train_ratio,
+                         int window, int ahead, int epochs,
+                         double train_ratio,
                          const char *history_path, int history_every,
                          char *run)
 {
@@ -825,6 +842,7 @@ static void run_training(MLP *net, Task *task, Activation activation,
 
     task->series = data_path != NULL;
     task->scale = 1.0;
+    task->ahead = 1;
 
     if (!data_path) {
         /* Built-in training data: the XOR logic gate */
@@ -854,7 +872,7 @@ static void run_training(MLP *net, Task *task, Activation activation,
     }
 
     ChangeSet set;
-    change_set_load(&set, data_path, window, train_ratio);
+    change_set_load(&set, data_path, window, ahead, train_ratio);
     printf("Data: %s | %d training, %d test samples\n", data_path,
            set.train_count, set.sample_count - set.train_count);
 
@@ -867,12 +885,12 @@ static void run_training(MLP *net, Task *task, Activation activation,
     history_close(&history);
 
     task->scale = set.scale;
+    task->ahead = ahead;
     results_run_name(run, "mlp", data_path);
     printf("\n");
     save_params(net, task, run);
     results_predictions_path(path, run, NULL);
-    save_series_predictions(net, &set, set.train_count, set.sample_count,
-                            path);
+    save_series_predictions(net, &set, set.train_count, path);
     change_set_free(&set);
 }
 
@@ -902,9 +920,10 @@ static void run_prediction(const MLP *net, const Task *task, const char *data,
     ChangeSet set;
     char path[RESULTS_PATH_SIZE];
 
-    change_set_load_new(&set, data, net->sizes[0], task->scale);
+    change_set_load_new(&set, data, net->sizes[0], task->ahead,
+                        task->scale);
     results_predictions_path(path, run, data);
-    save_series_predictions(net, &set, 0, set.sample_count - 1, path);
+    save_series_predictions(net, &set, 0, path);
     change_set_free(&set);
 }
 
@@ -929,6 +948,7 @@ int main(int argc, char **argv)
     const char *predict_path = NULL;
     int training_option = 0;
     int window = DEFAULT_WINDOW, epochs = DEFAULT_SERIES_EPOCHS;
+    int ahead = 1;
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int series_option = 0;
     const char *history_path = NULL;
@@ -963,6 +983,9 @@ int main(int argc, char **argv)
         } else if (value && strcmp(name, "--window") == 0) {
             window = (int)cli_number(name, value, 1, MAX_WINDOW);
             series_option = 1;
+        } else if (value && strcmp(name, "--ahead") == 0) {
+            ahead = (int)cli_number(name, value, 1, TIMESERIES_MAX_AHEAD);
+            series_option = 1;
         } else if (value && strcmp(name, "--epochs") == 0) {
             epochs = (int)cli_number(name, value, 1, 1000000);
             series_option = 1;
@@ -974,7 +997,7 @@ int main(int argc, char **argv)
                     "Usage: %s [--activation relu|sigmoid|tanh] [--seed N]\n"
                     "          [--logic FILE.csv]\n"
                     "          [--data FILE.csv [--window N] [--epochs N]\n"
-                    "           [--train-ratio X]]\n"
+                    "           [--ahead K] [--train-ratio X]]\n"
                     "          [--history FILE.jsonl [--history-every N]]\n"
                     "          [--predict FILE.csv]\n"
                     "       %s --load PARAMS --predict FILE.csv\n",
@@ -984,7 +1007,8 @@ int main(int argc, char **argv)
     }
 
     if (series_option && !data_path) {
-        fprintf(stderr, "--window, --epochs and --train-ratio need --data\n");
+        fprintf(stderr, "--window, --ahead, --epochs and --train-ratio need "
+                "--data\n");
         return EXIT_FAILURE;
     }
 
@@ -1013,7 +1037,7 @@ int main(int argc, char **argv)
         results_loaded_run_name(run, load_path);
     } else {
         run_training(&net, &task, activation, logic_path, data_path,
-                     window, epochs, train_ratio, history_path,
+                     window, ahead, epochs, train_ratio, history_path,
                      history_every, run);
     }
 

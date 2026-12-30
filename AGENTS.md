@@ -16,6 +16,7 @@ When readability and cleverness or speed conflict, choose readability.
 | `results/` | Parameters and predictions written by the programs, not committed |
 | `data/` | Data files shared by all networks |
 | `viewer/` | Web page that replays training history files (see below) |
+| `dashboard/` | Server and web page that train the networks and compare runs (see below) |
 
 ## Function comment blocks
 
@@ -182,3 +183,30 @@ Rules for writers:
 - Regenerate `viewer/samples/mlp_xor.jsonl` only when the format changes:
   `./mlp --activation tanh --seed 3 --history ../viewer/samples/mlp_xor.jsonl
   --history-every 200` from `multilayer/`.
+
+## Dashboard
+
+[dashboard/README.md](dashboard/README.md) explains its use and structure.
+The viewer's rule against packages and build steps does not apply to it.
+
+- The server uses Python's standard library, NumPy and PyTorch only.
+- The dashboard runs the networks' own programs and reads their files. Do not
+  copy network code into it.
+- A new network or option needs an entry in `dashboard/server/catalog.py`,
+  and `load_forecaster` in `comparison/compare_forecasts.py` for scores
+  several steps ahead. The form and the charts follow from that.
+- If the format of history files, result files or the printed `Epoch` lines
+  of `common/block_training` changes, change
+  `dashboard/server/result_files.py` and
+  `dashboard/web/src/components/evolution/layers.ts` too.
+- History files are written line by line so that the dashboard can follow a
+  run; keep it that way.
+- The server must stay bound to this computer and check every option before
+  it reaches a command line.
+- `web/src/components/ui/` holds coss ui components as installed. Add others
+  with `npx shadcn@latest add @coss/<name>` and leave them unchanged.
+- Colours of charts come from the variables at the end of
+  `web/src/index.css`, for light and dark, in their fixed order.
+
+After changes run the tests and `npm run build` as its README describes, then
+start a run and look at the pages it touches, in light and dark.

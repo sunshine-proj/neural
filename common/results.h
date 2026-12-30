@@ -1,7 +1,8 @@
 /*
  * Result and parameter files, shared by the C networks.
  *
- * Programs write into RESULTS_DIR, relative to a network's own folder:
+ * Programs write into RESULTS_DIR, relative to a network's own folder, or
+ * into the folder named by the environment variable NEURAL_RESULTS_DIR:
  *     <run>_params.txt                    learned parameters
  *     <run>_predictions.csv               results on the training run's data
  *     <run>_on_<data>_predictions.csv     results on a --predict data set
@@ -22,6 +23,7 @@
 #include <stdio.h>
 
 #define RESULTS_DIR "../results"
+#define RESULTS_DIR_VARIABLE "NEURAL_RESULTS_DIR"
 #define RESULTS_PATH_SIZE 1024
 
 typedef struct {
@@ -29,6 +31,7 @@ typedef struct {
     const char *path;
 } ParamsReader;
 
+const char *results_dir(void);
 void results_run_name(char *run, const char *network, const char *data);
 void results_loaded_run_name(char *run, const char *params_path);
 void results_params_path(char *path, const char *run);
@@ -51,6 +54,8 @@ void params_expect(ParamsReader *reader, const char *name,
                    const char *expected);
 double params_read_number(ParamsReader *reader, const char *name,
                           double min, double max);
+double params_read_last_number(ParamsReader *reader, const char *name,
+                               double min, double max, double missing);
 void params_read_matrix(ParamsReader *reader, const char *name,
                         double *values, int rows, int columns, int stride);
 void params_close(ParamsReader *reader);

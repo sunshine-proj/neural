@@ -1,7 +1,8 @@
 """
 Result and parameter files, shared by the Python networks.
 
-Programs write into the project's results folder:
+Programs write into the project's results folder, or into the folder named by
+the environment variable NEURAL_RESULTS_DIR:
     <run>_params.txt                    learned parameters
     <run>_predictions.csv               results on the training run's data
     <run>_on_<data>_predictions.csv     results on a --predict data set
@@ -17,11 +18,15 @@ The C programs use the same format (see results.h).
 """
 
 import csv
+import os
 from pathlib import Path
 
 import numpy as np
 
-RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
+RESULTS_DIR = Path(
+    os.environ.get("NEURAL_RESULTS_DIR")
+    or Path(__file__).resolve().parent.parent / "results"
+)
 
 
 def run_name(network, data):
@@ -221,7 +226,7 @@ class Params:
             )
         return values
 
-    def number(self, name, minimum=-np.inf, maximum=np.inf):
+    def number(self, name, minimum=-np.inf, maximum=np.inf, missing=None):
         """
         Get an entry holding one number within limits.
 
@@ -231,10 +236,14 @@ class Params:
             name: entry name.
             minimum: smallest accepted value.
             maximum: largest accepted value.
+            missing: number to use if there is no such entry, for settings
+                that older files do not have; None if it is required.
 
         Returns:
             The number.
         """
+        if missing is not None and name not in self.entries:
+            return missing
         value = float(self.array(name, (1,))[0])
         if not minimum <= value <= maximum:
             raise SystemExit(f"{self.path}: '{name}' is out of range")

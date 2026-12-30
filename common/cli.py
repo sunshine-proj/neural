@@ -148,6 +148,7 @@ def check_load_options(parser, args, aliases=()):
 # Limits of the options of the block predictors (mlp_optimized,
 # tcn_optimized, transformer); the C programs use the same.
 MAX_BLOCK_WINDOW = 1000
+MAX_AHEAD = 1000
 MAX_HORIZON = 1000
 MAX_EPOCHS = 1_000_000
 
@@ -184,6 +185,21 @@ def int_up_to(maximum):
             raise argparse.ArgumentTypeError(f"at most {maximum}: {text}")
         return value
     return parse
+
+
+def add_ahead_option(parser):
+    """
+    Add --ahead.
+
+    Purpose: shared by the classifiers of a time series.
+
+    Args:
+        parser: argparse parser.
+    """
+    parser.add_argument(
+        "--ahead", type=int_up_to(MAX_AHEAD), metavar="K",
+        help="classify the value K steps ahead instead of the next one, "
+             f"1 to {MAX_AHEAD} (default: 1)")
 
 
 def add_block_options(parser, default_window, minimum_window=1,

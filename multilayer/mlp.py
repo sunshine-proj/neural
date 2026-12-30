@@ -5,7 +5,8 @@ An N-4-3-1 network trained with gradient descent and a mean squared error
 loss. Without --data it learns XOR, or a truth table given with --logic (see
 common/logic.py). With --data it classifies a time series:
 from the last N changes of the series (N = --window) it predicts whether the
-next value will rise. See common/timeseries.py for the file format.
+next value will rise, or with --ahead K whether the value K steps ahead will be
+higher than the last one. See common/timeseries.py for the file format.
 
 The learned parameters and predictions are saved in the results folder (see
 common/results.py). --predict runs the model on new data (a truth table or a
@@ -18,6 +19,7 @@ Run:
     python mlp.py --activation tanh --seed 7
     python mlp.py --logic ../data/or.csv
     python mlp.py --data ../data/timeseries.csv --window 10 --epochs 30
+    python mlp.py --data ../data/timeseries.csv --ahead 10
     python mlp.py --activation tanh --history ../results/mlp_history.jsonl
     python mlp.py --load ../results/mlp_py_timeseries_params.txt \\
         --predict ../data/timeseries.csv
@@ -33,6 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common import results  # noqa: E402
 from common.cli import (  # noqa: E402
+    MAX_AHEAD,
+    add_ahead_option,
     add_history_options,
     add_model_options,
     check_history_options,
@@ -507,11 +511,11 @@ def run_series(args):
         args: parsed command-line options
 
     Returns:
-        (network, run name, scale of the changes).
+        (network, run name, settings); see save_params.
     """
 
     inputs, next_changes, train_count, scale = load_change_windows(
-        args.data, args.window, args.train_ratio
+        args.data, args.window, args.train_ratio, args.ahead
     )
     targets = (next_changes > 0).astype(float).reshape(-1, 1)
     print(
@@ -554,19 +558,20 @@ def run_series(args):
 
     run = results.run_name("mlp", args.data)
     print()
-    save_params(nn, run, scale)
+    settings = {"scale": scale, "ahead": args.ahead}
+    save_params(nn, run, settings)
     save_series_predictions(
-        nn, inputs, next_changes, train_count,
+        nn, inputs, next_changes, args.ahead, train_count,
         results.predictions_path(run)
     )
-    return nn, run, scale
+    return nn, run, settings
 
 
 # ====================================================
 # SAVING, LOADING AND PREDICTING
 # ====================================================
 
-def save_params(nn, run, scale=None):
+def save_params(nn, run, settings=None):
     """
     Save the settings, weights and biases.
 
@@ -575,21 +580,25 @@ def save_params(nn, run, scale=None):
     Args:
         nn: trained network
         run: name of the run
-        scale: divisor of the changes for a time-series classifier, or None
-            for a logic gate
+        settings: for a time-series classifier a dict with scale, the
+            divisor of the changes, and ahead, the steps ahead of the value
+            it classifies; None for a logic gate
     """
 
     entries = {
         "network": "mlp",
         "activation": nn.activation,
-        "task": "logic" if scale is None else "series",
+        "task": "series" if settings else "logic",
     }
-    if scale is not None:
+    if settings:
         entries["window"] = nn.layers[0]
-        entries["scale"] = scale
+        entries["scale"] = settings["scale"]
     for i, (W, b) in enumerate(zip(nn.weights, nn.biases), start=1):
         entries[f"weights{i}"] = W
         entries[f"biases{i}"] = b
+    if settings:
+        # Last, because the C version reads older files without it.
+        entries["ahead"] = settings["ahead"]
     results.save_params(run, entries)
 
 
@@ -603,23 +612,26 @@ def load_params(path):
         path: parameter file
 
     Returns:
-        (network, scale), with scale None for a logic gate.
+        (network, settings), with settings as in save_params.
     """
 
     params = results.Params(path)
     params.text("network", ["mlp"])
     activation = params.text("activation", ACTIVATIONS)
 
-    inputs, scale = 2, None
+    inputs, settings = 2, None
     if params.text("task", ["logic", "series"]) == "series":
         inputs = int(params.number("window", 1, MAX_WINDOW))
-        scale = params.number("scale", 1e-300)
+        settings = {
+            "scale": params.number("scale", 1e-300),
+            "ahead": int(params.number("ahead", 1, MAX_AHEAD, missing=1)),
+        }
 
     nn = MLP(layers=[inputs, *HIDDEN_SIZES, 1], activation=activation)
     for i in range(len(nn.weights)):
         nn.weights[i] = params.array(f"weights{i + 1}", nn.weights[i].shape)
         nn.biases[i] = params.array(f"biases{i + 1}", nn.biases[i].shape)
-    return nn, scale
+    return nn, settings
 
 
 def classify_logic(nn, X, targets, run, data=None):
@@ -647,7 +659,7 @@ def classify_logic(nn, X, targets, run, data=None):
         print_accuracy(classes, targets)
 
 
-def save_series_predictions(nn, inputs, next_changes, first, path):
+def save_series_predictions(nn, inputs, next_changes, ahead, first, path):
     """
     Classify time-series windows and save the results.
 
@@ -658,6 +670,7 @@ def save_series_predictions(nn, inputs, next_changes, first, path):
         nn: trained network
         inputs: windows of the data file, shape (samples, window)
         next_changes: known next changes; may be shorter than inputs
+        ahead: steps from the end of a window to the value classified
         first: first sample to classify
         path: CSV file to write
     """
@@ -670,7 +683,7 @@ def save_series_predictions(nn, inputs, next_changes, first, path):
     rows = []
     for i, probability in enumerate(probabilities):
         rows.append([
-            first + i + window + 1,
+            first + i + window + ahead,
             CLASS_NAMES[actual[i]] if i < len(actual) else "",
             CLASS_NAMES[predicted[i]],
             f"{probability:.6f}",
@@ -680,15 +693,16 @@ def save_series_predictions(nn, inputs, next_changes, first, path):
         rows
     )
 
-    # A last sample without a label is the forecast beyond the data.
+    # The last samples have no label; the very last looks furthest ahead.
     if len(actual) < len(predicted):
         if len(actual):
             print(f"Accuracy on {len(actual)} samples: "
                   f"{np.mean(predicted[:len(actual)] == actual):.2%}")
-        print(f"Next value after the data: {CLASS_NAMES[predicted[-1]]}")
+        where = "Next value" if ahead == 1 else f"Value {ahead} steps"
+        print(f"{where} after the data: {CLASS_NAMES[predicted[-1]]}")
 
 
-def run_prediction(nn, scale, data, run):
+def run_prediction(nn, settings, data, run):
     """
     Run a trained network on a new data set.
 
@@ -696,19 +710,22 @@ def run_prediction(nn, scale, data, run):
 
     Args:
         nn: trained network
-        scale: divisor of the changes, or None for a logic gate
+        settings: as in save_params
         data: new data file
         run: name of the run
     """
 
-    if scale is None:
+    if not settings:
         X, targets = load_new_samples(data, 1)
         classify_logic(nn, X, targets, run, data)
         return
 
-    inputs, next_changes = load_new_change_windows(data, nn.layers[0], scale)
+    ahead = settings["ahead"]
+    inputs, next_changes = load_new_change_windows(
+        data, nn.layers[0], settings["scale"], ahead
+    )
     save_series_predictions(
-        nn, inputs, next_changes, 0, results.predictions_path(run, data)
+        nn, inputs, next_changes, ahead, 0, results.predictions_path(run, data)
     )
 
 
@@ -736,6 +753,7 @@ def parse_arguments():
     source.add_argument("--data", type=Path, help="CSV time series")
     source.add_argument("--logic", type=Path, help="truth table to learn")
     parser.add_argument("--window", type=positive_int)
+    add_ahead_option(parser)
     parser.add_argument("--epochs", type=positive_int)
     parser.add_argument("--train-ratio", type=float)
     add_history_options(parser)
@@ -744,11 +762,13 @@ def parse_arguments():
     check_load_options(parser, args)
     check_history_options(parser, args)
 
-    series_options = (args.window, args.epochs, args.train_ratio)
+    series_options = (args.window, args.ahead, args.epochs, args.train_ratio)
     if not args.data and any(value is not None for value in series_options):
-        parser.error("--window, --epochs and --train-ratio need --data")
+        parser.error("--window, --ahead, --epochs and --train-ratio need "
+                     "--data")
 
     args.window = args.window or DEFAULT_WINDOW
+    args.ahead = args.ahead or 1
     args.epochs = args.epochs or DEFAULT_SERIES_EPOCHS
     if args.train_ratio is None:
         args.train_ratio = DEFAULT_TRAIN_RATIO
@@ -770,12 +790,12 @@ def main():
         seed = 42
     np.random.seed(seed)
 
-    scale = None
+    settings = None
     if args.load:
-        nn, scale = load_params(args.load)
+        nn, settings = load_params(args.load)
         run = results.loaded_run_name(args.load)
     elif args.data:
-        nn, run, scale = run_series(args)
+        nn, run, settings = run_series(args)
     else:
         nn, run = run_logic(
             args.activation, args.logic, args.history,
@@ -783,7 +803,7 @@ def main():
         )
 
     if args.predict:
-        run_prediction(nn, scale, args.predict, run)
+        run_prediction(nn, settings, args.predict, run)
 
 
 if __name__ == "__main__":

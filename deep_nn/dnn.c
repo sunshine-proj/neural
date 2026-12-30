@@ -14,7 +14,8 @@
  * the series (N = --window) it predicts whether the next value will rise
  * (output 1), fall (output 2) or stay about the same (neither). "About the
  * same" is a change no larger than the smallest third of the training
- * changes. See ../common/timeseries.h for the file format.
+ * changes. With --ahead K it does so for the value K steps ahead instead of
+ * the next one. See ../common/timeseries.h for the file format.
  *
  * With --data and --forecast K the network predicts values instead of
  * classes: one linear output (M = 1), trained on a squared-error loss, gives
@@ -39,6 +40,7 @@
  *     ./dnn --logic ../data/or.csv
  *     ./dnn --history ../results/dnn_history.jsonl
  *     ./dnn --data ../data/timeseries.csv --window 10 --epochs 30
+ *     ./dnn --data ../data/timeseries.csv --ahead 10
  *     ./dnn --data ../data/timeseries.csv --forecast 50
  *     ./dnn --load ../results/dnn_c_timeseries_params.txt \
  *         --predict ../data/timeseries.csv
@@ -92,6 +94,7 @@ typedef struct {
     TaskKind kind;
     double scale;      /* time series: divisor of the changes */
     double threshold;  /* TASK_CLASSES: largest "flat" scaled change */
+    int ahead;         /* TASK_CLASSES: steps ahead of the value to classify */
 } Task;
 
 /* Leaves values unchanged: the network scales changes itself, so the shared
@@ -668,7 +671,7 @@ static double flat_threshold(const ChangeSet *set)
         exit(EXIT_FAILURE);
     }
     for (int s = 0; s < set->train_count; s++)
-        sizes[s] = fabs(set->changes[s + set->window]);
+        sizes[s] = fabs(set->targets[s]);
     qsort(sizes, (size_t)set->train_count, sizeof(double), compare_doubles);
 
     double threshold = sizes[set->train_count / 3];
@@ -812,7 +815,7 @@ static double run_series(Network *net, const ChangeSet *set, int epochs,
 
     double threshold = flat_threshold(set);
     for (int s = 0; s < set->sample_count; s++) {
-        double change = set->changes[s + set->window];
+        double change = set->targets[s];
 
         targets[s * OUTPUTS + RISE] = change > threshold;
         targets[s * OUTPUTS + FALL] = change < -threshold;
@@ -949,6 +952,11 @@ static void save_params(const Network *net, const Task *task,
         params_write_matrix(file, name, net->biases[l],
                             1, net->sizes[l + 1], 0);
     }
+    if (task->kind == TASK_CLASSES) {
+        double ahead = task->ahead;
+
+        params_write_matrix(file, "ahead", &ahead, 1, 1, 0);
+    }
     results_close(file, path);
 }
 
@@ -971,7 +979,7 @@ static void load_params(Network *net, Task *task, const char *path)
     params_open(&reader, path);
     params_expect(&reader, "network", "dnn");
     params_read_text(&reader, "task", word, sizeof(word));
-    *task = (Task){TASK_LOGIC, 1.0, 0.0};
+    *task = (Task){TASK_LOGIC, 1.0, 0.0, 1};
     while (task->kind < TASK_KINDS && strcmp(word, task_names[task->kind]))
         task->kind++;
     if (task->kind == TASK_KINDS)
@@ -999,6 +1007,9 @@ static void load_params(Network *net, Task *task, const char *path)
         params_read_matrix(&reader, name, net->biases[l],
                            1, net->sizes[l + 1], 0);
     }
+    if (task->kind == TASK_CLASSES)
+        task->ahead = (int)params_read_last_number(
+            &reader, "ahead", 1, TIMESERIES_MAX_AHEAD, 1);
     params_close(&reader);
 }
 
@@ -1052,7 +1063,7 @@ static void save_logic_predictions(const Network *net,
  * Purpose: label a sample with the threshold learned in training.
  *
  * Parameters:
- *   change    - scaled next change
+ *   change    - scaled change after the window
  *   threshold - largest change that still counts as flat
  *
  * Returns: RISE, FALL or FLAT.
@@ -1075,12 +1086,11 @@ static int actual_class(double change, double threshold)
  *   set       - windows of the data file
  *   threshold - largest change that counts as flat
  *   first     - first sample to classify
- *   labelled  - samples below this number have a known next change
  *   path      - CSV file to write
  */
 static void save_series_predictions(const Network *net, const ChangeSet *set,
                                     double threshold, int first,
-                                    int labelled, const char *path)
+                                    const char *path)
 {
     FILE *file = results_create(path);
     int correct = 0;
@@ -1091,10 +1101,9 @@ static void save_series_predictions(const Network *net, const ChangeSet *set,
         forward(net, set->changes + s, &pass);
         int predicted = to_class(pass.a[LAYERS]);
 
-        fprintf(file, "%d,", s + set->window + 1);
-        if (s < labelled) {
-            int actual = actual_class(set->changes[s + set->window],
-                                      threshold);
+        fprintf(file, "%d,", s + set->window + set->ahead);
+        if (s < set->labelled) {
+            int actual = actual_class(set->targets[s], threshold);
 
             fprintf(file, "%s", class_names[actual]);
             correct += predicted == actual;
@@ -1104,14 +1113,18 @@ static void save_series_predictions(const Network *net, const ChangeSet *set,
     }
     results_close(file, path);
 
-    /* A last sample without a label is the forecast beyond the data. */
-    if (labelled < set->sample_count) {
-        if (labelled > first)
-            printf("Accuracy on %d samples: %.2f %%\n", labelled - first,
-                   100.0 * correct / (labelled - first));
-        forward(net, set->changes + labelled, &pass);
-        printf("Next value after the data: %s\n",
-               class_names[to_class(pass.a[LAYERS])]);
+    /* The last samples have no label; the very last looks furthest ahead. */
+    if (set->labelled < set->sample_count) {
+        if (set->labelled > first)
+            printf("Accuracy on %d samples: %.2f %%\n",
+                   set->labelled - first,
+                   100.0 * correct / (set->labelled - first));
+        if (set->ahead == 1)
+            printf("Next value after the data: ");
+        else
+            printf("Value %d steps after the data: ", set->ahead);
+        forward(net, set->changes + set->sample_count - 1, &pass);
+        printf("%s\n", class_names[to_class(pass.a[LAYERS])]);
     }
 }
 
@@ -1153,7 +1166,7 @@ static void train_logic(Network *net, const char *logic_path,
                                    : DEFAULT_LOGIC_HISTORY_EVERY);
     run_logic(net, samples.inputs, samples.targets, samples.count, &history);
 
-    Task task = {TASK_LOGIC, 1.0, 0.0};
+    Task task = {TASK_LOGIC, 1.0, 0.0, 1};
     results_run_name(run, "dnn", logic_path ? logic_path : "xor_and");
     printf("\n");
     save_params(net, &task, run);
@@ -1194,6 +1207,7 @@ static void run_forecast(ValueModel *model, const double *values, int count,
  *   task          - receives what it was trained to do
  *   data_path     - CSV time series
  *   window        - past changes in one input
+ *   ahead         - steps ahead of the value to learn; 1 for a predictor
  *   epochs        - passes over the training samples
  *   train_ratio   - fraction used for training
  *   history_path  - file to record training in, or NULL for none
@@ -1203,7 +1217,8 @@ static void run_forecast(ValueModel *model, const double *values, int count,
  *   run           - receives the name of the run, RESULTS_PATH_SIZE bytes
  */
 static void train_series(Network *net, Task *task, const char *data_path,
-                         int window, int epochs, double train_ratio,
+                         int window, int ahead, int epochs,
+                         double train_ratio,
                          const char *history_path, int history_every,
                          int forecast_steps, char *run)
 {
@@ -1211,12 +1226,12 @@ static void train_series(Network *net, Task *task, const char *data_path,
     History history = {0};
     char path[RESULTS_PATH_SIZE];
 
-    change_set_load(&set, data_path, window, train_ratio);
+    change_set_load(&set, data_path, window, ahead, train_ratio);
     printf("Data: %s | %d training, %d test samples\n", data_path,
            set.train_count, set.sample_count - set.train_count);
 
     *task = (Task){forecast_steps ? TASK_VALUES : TASK_CLASSES,
-                   set.scale, 0.0};
+                   set.scale, 0.0, ahead};
     network_init(net, window, forecast_steps ? 1 : OUTPUTS,
                  forecast_steps > 0);
     if (history_path)
@@ -1233,7 +1248,7 @@ static void train_series(Network *net, Task *task, const char *data_path,
         double *values = timeseries_load(data_path, &count);
 
         /* The target of sample s is the change that follows its window. */
-        train_on_series(net, &set, set.changes + window, epochs, &history);
+        train_on_series(net, &set, set.targets, epochs, &history);
 
         double *predictions = predict_values(&model, values, first, count);
         report_value_error(values, predictions, first, count);
@@ -1249,7 +1264,7 @@ static void train_series(Network *net, Task *task, const char *data_path,
         printf("\n");
         save_params(net, task, run);
         save_series_predictions(net, &set, task->threshold, set.train_count,
-                                set.sample_count, path);
+                                path);
     }
     change_set_free(&set);
 }
@@ -1317,10 +1332,10 @@ static void run_prediction(const Network *net, const Task *task,
     ChangeSet set;
     char path[RESULTS_PATH_SIZE];
 
-    change_set_load_new(&set, data, net->sizes[0], task->scale);
+    change_set_load_new(&set, data, net->sizes[0], task->ahead,
+                        task->scale);
     results_predictions_path(path, run, data);
-    save_series_predictions(net, &set, task->threshold, 0,
-                            set.sample_count - 1, path);
+    save_series_predictions(net, &set, task->threshold, 0, path);
     change_set_free(&set);
 }
 
@@ -1344,6 +1359,7 @@ int main(int argc, char **argv)
     const char *predict_path = NULL;
     int training_option = 0;
     int window = DEFAULT_WINDOW, epochs = DEFAULT_SERIES_EPOCHS;
+    int ahead = 1;
     double train_ratio = DEFAULT_TRAIN_RATIO;
     int series_option = 0;
     const char *history_path = NULL;
@@ -1382,6 +1398,9 @@ int main(int argc, char **argv)
         } else if (value && strcmp(name, "--window") == 0) {
             window = (int)cli_number(name, value, 1, MAX_WINDOW);
             series_option = 1;
+        } else if (value && strcmp(name, "--ahead") == 0) {
+            ahead = (int)cli_number(name, value, 1, TIMESERIES_MAX_AHEAD);
+            series_option = 1;
         } else if (value && strcmp(name, "--epochs") == 0) {
             epochs = (int)cli_number(name, value, 1, 1000000);
             series_option = 1;
@@ -1393,7 +1412,8 @@ int main(int argc, char **argv)
                     "Usage: %s [--seed N]\n"
                     "          [--logic FILE.csv]\n"
                     "          [--data FILE.csv [--window N] [--epochs N]\n"
-                    "           [--train-ratio X] [--forecast N]]\n"
+                    "           [--train-ratio X] "
+                    "[--ahead K | --forecast N]]\n"
                     "          [--history FILE.jsonl [--history-every N]]\n"
                     "          [--predict FILE.csv]\n"
                     "       %s --load PARAMS --predict FILE.csv "
@@ -1404,7 +1424,13 @@ int main(int argc, char **argv)
     }
 
     if (series_option && !data_path) {
-        fprintf(stderr, "--window, --epochs and --train-ratio need --data\n");
+        fprintf(stderr, "--window, --ahead, --epochs and --train-ratio need "
+                "--data\n");
+        return EXIT_FAILURE;
+    }
+
+    if (forecast_steps && ahead > 1) {
+        fprintf(stderr, "Use either --ahead or --forecast, not both\n");
         return EXIT_FAILURE;
     }
 
@@ -1430,7 +1456,7 @@ int main(int argc, char **argv)
 
     srand(seed);
     Network net;
-    Task task = {TASK_LOGIC, 1.0, 0.0};
+    Task task = {TASK_LOGIC, 1.0, 0.0, 1};
     char run[RESULTS_PATH_SIZE];
 
     if (load_path) {
@@ -1444,8 +1470,9 @@ int main(int argc, char **argv)
     } else if (!data_path) {
         train_logic(&net, logic_path, history_path, history_every, run);
     } else {
-        train_series(&net, &task, data_path, window, epochs, train_ratio,
-                     history_path, history_every, forecast_steps, run);
+        train_series(&net, &task, data_path, window, ahead, epochs,
+                     train_ratio, history_path, history_every,
+                     forecast_steps, run);
     }
 
     if (predict_path)

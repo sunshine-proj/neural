@@ -61,7 +61,8 @@ class History:
         self.file = None
         if path:
             try:
-                self.file = open(path, "w", encoding="utf-8")
+                # Write line by line, so the dashboard can follow along.
+                self.file = open(path, "w", encoding="utf-8", buffering=1)
             except OSError as error:
                 raise SystemExit(f"{path}: {error}")
 
